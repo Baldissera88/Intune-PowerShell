@@ -69,14 +69,14 @@
     Return the report object to the pipeline.
 
 .EXAMPLE
-    .\Get-AutopilotDeepDiag.ps1
+    .\DiagVice.ps1
 
 .EXAMPLE
-    .\Get-AutopilotDeepDiag.ps1 -Collect -Days 2
+    .\DiagVice.ps1 -Collect -Days 2
 #>
 [CmdletBinding()]
 param(
-    [string]$OutputPath = (Join-Path $env:ProgramData 'AutopilotDeepDiag'),
+    [string]$OutputPath = (Join-Path $env:ProgramData 'DiagVice'),
     [int]$Days = 7,
     [int]$MaxEventsPerLog = 200,
     [switch]$SkipNetwork,
@@ -929,7 +929,7 @@ function Show-ReportWindow {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Autopilot deep diagnostics - $env:COMPUTERNAME"
+    $form.Text = "DiagVice - $env:COMPUTERNAME"
     $form.Width = 1200
     $form.Height = 750
     $form.StartPosition = 'CenterScreen'
@@ -1128,7 +1128,7 @@ function Add-DiagLog {
 
 # Main
 
-$BrandTitle = 'Autopilot deep diagnostics'
+$BrandTitle = 'DiagVice'
 $BrandColor = '#0067b8'
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -1294,12 +1294,12 @@ try {
     $htmlPath = Join-Path $OutputPath "$baseName.html"
     $report | ConvertTo-Json -Depth 6 | Out-File -FilePath $jsonPath -Encoding utf8
 
-    $body = '<h1>Autopilot deep diagnostics: {0}</h1><p>{1}</p>' -f [System.Net.WebUtility]::HtmlEncode($env:COMPUTERNAME), $report['Generated']
+    $body = '<h1>DiagVice: {0}</h1><p>{1}</p>' -f [System.Net.WebUtility]::HtmlEncode($env:COMPUTERNAME), $report['Generated']
     foreach ($key in $titles.Keys) {
         if ($report.Contains($key)) { $body += ConvertTo-HtmlSection -Title $titles[$key] -Data $report[$key] }
     }
     $style = 'body{font-family:Segoe UI,Arial,sans-serif;font-size:13px;margin:24px}h2{margin-top:28px;border-bottom:1px solid #ccc}table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:3px 8px;text-align:left;vertical-align:top}th{background:#f3f3f3}'
-    "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Autopilot deep diagnostics</title><style>$style</style></head><body>$body</body></html>" |
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><title>DiagVice</title><style>$style</style></head><body>$body</body></html>" |
         Out-File -FilePath $htmlPath -Encoding utf8
 
     Write-Host ''

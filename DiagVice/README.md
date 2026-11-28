@@ -1,4 +1,4 @@
-# Autopilot Deep Diag
+# DiagVice
 
 A single PowerShell script that diagnoses Windows Autopilot and Intune enrollment problems on the device itself. It reads registry, event logs, Intune Management Extension logs, TPM, join state and network reachability, and turns them into a list of findings with resolved error codes.
 
@@ -11,13 +11,13 @@ Status: first version, not yet verified on a device. Expect fixes.
 Console output:
 
 ```powershell
-.\Get-AutopilotDeepDiag.ps1
+.\DiagVice.ps1
 ```
 
 Window with live progress, findings and buttons for report and log collection:
 
 ```powershell
-powershell.exe -STA -ExecutionPolicy Bypass -File .\Get-AutopilotDeepDiag.ps1 -Gui
+powershell.exe -STA -ExecutionPolicy Bypass -File .\DiagVice.ps1 -Gui
 ```
 
 Run elevated.
@@ -30,7 +30,7 @@ Run elevated.
 | `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. |
 | `-Days` | How far back to read event logs. Default 7. |
 | `-SkipNetwork` | Skip endpoint, TLS and time checks. |
-| `-OutputPath` | Folder for reports. Default `C:\ProgramData\AutopilotDeepDiag`. |
+| `-OutputPath` | Folder for reports. Default `C:\ProgramData\DiagVice`. |
 | `-PassThru` | Return the report object to the pipeline. |
 
 ## What it checks
