@@ -4,7 +4,7 @@ A single PowerShell script that diagnoses Windows Autopilot and Intune enrollmen
 
 It runs in OOBE (Shift+F10) and in the full OS. No modules and no Graph access are needed.
 
-Status: version 1.0 ran on one unmanaged PC. Everything added since then, including the verdict, phases, window layout and languages in 1.2.0 and the USB and upload transfer in 1.3.0, has not been run on a device yet. Expect fixes.
+Status: version 1.0 ran on one unmanaged PC. Everything added since then, including the verdict, phases, window layout and languages in 1.2.0, the USB and upload transfer in 1.3.0, and the new window with themes, tabs and background checks in 1.4.0, has not been run on a device yet. Expect fixes.
 
 ## Usage
 
@@ -27,7 +27,8 @@ Run elevated.
 | Parameter | Purpose |
 |---|---|
 | `-Console` | Do not open the window; write everything to the console. Used automatically when the session is not interactive. |
-| `-Advanced` | Open the window with the details (findings list, log, report buttons) already expanded. |
+| `-Advanced` | Open the window on the Findings tab instead of the Overview tab. |
+| `-Theme` | `Vice` (default), `Light` or `Dark`. Colours of the window; can also be changed with the Theme button. Nothing is saved between runs. |
 | `-Language` | `auto` (default), `da`, `en`, `de`, `fr` or `it`. Language of the window, the console summary and the reports. `auto` uses the Windows display language and falls back to English. |
 | `-UploadUrl` | Azure Blob Storage container address with a write-only SAS. Enables "Send to support". See below. |
 | `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. |
@@ -38,13 +39,20 @@ Run elevated.
 
 ## Window
 
-The default view is built for a first-line supporter:
+The window is built for a first-line supporter and follows the look of the other Vice tools. It is a fixed 900 x 640 window, so it fits on a 1024 x 768 OOBE screen.
 
-- A verdict with a colour: red when a problem was found, amber for things to check, green when nothing was found, grey while running or when the device is simply not managed.
-- A conclusion in one sentence and a short numbered list under "Do this now". The verdict shows the most likely root cause: the highest severity first, and within it the finding that usually causes the others (clock and network, TPM, profile, join, enrollment, ESP, apps).
-- A phase line with five phases: Profile, Join, Enrollment, Device setup and User setup. A phase after a failed phase is shown as pending.
-- `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, phases, steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run.
-- `Show details` expands the findings list (with the steps for the selected finding), the log, `Open report` and `All details`. `-Advanced` starts expanded.
+- **Header:** the title, and under it computer name, serial number, model and OS build. Flat buttons on the right: `Copy to ticket`, `Save to USB`, `Send to support` (only when a valid upload address is configured), `Collect logs`, `Language` and `Theme`. The first four are disabled until the checks are done. `Language` and `Theme` open a menu. Theme and language change at once, without running the checks again.
+- **Stat cards:** Errors, Warnings, Info and Checks (for example `7 / 12` while running). They update after every check.
+- **Tabs:** Overview, Findings (n), Checks and Log. `-Advanced` opens on Findings.
+  - **Overview:** a verdict card with a colour bar and a badge (red when a problem was found, amber for things to check, green when nothing was found, grey while running or when the device is simply not managed), the conclusion in one sentence, the five phases (Profile, Join, Enrollment, Device setup, User setup; a phase after a failed phase is shown as pending), the numbered steps under "Do this now", and up to four more errors and warnings under "Needs a look", each with an `Open` button that jumps to the finding. The verdict shows the most likely root cause: the highest severity first, and within it the finding that usually causes the others (clock and network, TPM, profile, join, enrollment, ESP, apps).
+  - **Findings:** all findings, errors first, with the message and the numbered steps of the selected one.
+  - **Checks:** the checks with their state and the number of findings each produced, live.
+  - **Log:** the log, `Open report` and `All details`.
+- **Status line:** the current check or result on the left, the tool name and version on the right (the author is shown as a tooltip).
+- `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, phases, steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run. `Ctrl+C` on the Overview tab does the same, `Esc` closes the window and `Ctrl+Tab` switches tab.
+- **Themes:** `Vice` (default, dark with magenta accent), `Light` and `Dark`. The title bar is made dark on dark themes where Windows allows it.
+
+The checks run in a second runspace (the script starts itself with `-Console -WorkerState`), so the window stays responsive while slow checks run. If the script is not running from a file, or the worker cannot start, the checks run in the window's own thread instead. Closing the window stops the checks. The endpoint test starts all TCP connections at once and then does the TLS handshakes one by one.
 
 ## Getting the logs off the device
 
@@ -67,7 +75,7 @@ With `-Console -Collect`, the zip is uploaded automatically when a valid address
 
 ## Languages
 
-Danish, English, German, French and Italian. The drop-down in the window header switches every text immediately without running the checks again. In the console and the reports the language comes from `-Language`. Raw technical data (registry values, event messages, error code descriptions, the `All details` tables) stays in English.
+Danish, English, German, French and Italian. The `Language` menu in the window header switches every text immediately without running the checks again. In the console and the reports the language comes from `-Language`. Raw technical data (registry values, event messages, error code descriptions, the `All details` tables) stays in English.
 
 ## What it checks
 
@@ -85,4 +93,4 @@ Danish, English, German, French and Italian. The drop-down in the window header 
 
 An HTML report, a JSON report and a plain-text summary for tickets are written to the output folder. The HTML report starts with the verdict, the phases and the steps. In the JSON report each finding has `Id`, `Severity`, `Area`, `Priority`, `Message`, `Steps` and `Values`; `Verdict` and `Phases` are included. The endpoint test connects directly and does not use a proxy.
 
-Branding for the window (title and colour) is set with `$BrandTitle` and `$BrandColor` in the main section of the script.
+The window title is set with `$BrandTitle` in the main section of the script.
