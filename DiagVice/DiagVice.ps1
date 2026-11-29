@@ -1,6 +1,6 @@
 <#PSScriptInfo
 
-.VERSION 1.0.0
+.VERSION 1.1.0
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -14,7 +14,7 @@
 
 .LICENSEURI
 
-.PROJECTURI
+.PROJECTURI https://github.com/Baldissera88/Intune-PowerShell
 
 .ICONURI
 
@@ -25,6 +25,8 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.1.0 Version and author shown in the window. Less event log noise, unmanaged devices
+      reported as information, TCP-only test for the delivery endpoint, safe window close.
 1.0.0 Initial release.
 
 .PRIVATEDATA
@@ -993,7 +995,7 @@ function Show-ReportWindow {
 }
 
 function New-DiagWindow {
-    param([string]$Title, [string]$Color, [string]$SubTitle, [string[]]$StepNames)
+    param([string]$Title, [string]$Color, [string]$SubTitle, [string]$Credit, [string[]]$StepNames)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -1023,7 +1025,13 @@ function New-DiagWindow {
     $subLabel.ForeColor = [System.Drawing.Color]::White
     $subLabel.Location = New-Object System.Drawing.Point(16, 34)
     $subLabel.AutoSize = $true
-    $header.Controls.AddRange(@($titleLabel, $subLabel))
+    $creditLabel = New-Object System.Windows.Forms.Label
+    $creditLabel.Text = $Credit
+    $creditLabel.ForeColor = [System.Drawing.Color]::White
+    $creditLabel.TextAlign = 'TopRight'
+    $creditLabel.Location = New-Object System.Drawing.Point(480, 12)
+    $creditLabel.Size = New-Object System.Drawing.Size(285, 36)
+    $header.Controls.AddRange(@($titleLabel, $subLabel, $creditLabel))
     $form.Controls.Add($header)
 
     $stepLabels = @()
@@ -1142,6 +1150,8 @@ function Add-DiagLog {
 
 # Main
 
+$ScriptVersion = '1.1.0'
+$ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 $BrandColor = '#0067b8'
 
@@ -1153,6 +1163,7 @@ if (-not $isAdmin) {
 $since = (Get-Date).AddDays(-$Days)
 $report = [ordered]@{}
 $report['Generated'] = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+$report['Tool'] = "DiagVice $ScriptVersion by $ScriptAuthor"
 $device = [ordered]@{}
 $autopilot = [ordered]@{}
 $join = [ordered]@{}
@@ -1231,7 +1242,7 @@ if ($Gui) {
     try {
         $serial = ''
         try { $serial = (Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop).SerialNumber } catch { }
-        $ui = New-DiagWindow -Title $BrandTitle -Color $BrandColor -SubTitle ('{0}   Serial number: {1}' -f $env:COMPUTERNAME, $serial) -StepNames @($steps | ForEach-Object { $_.Name })
+        $ui = New-DiagWindow -Title $BrandTitle -Color $BrandColor -SubTitle ('{0}   Serial number: {1}' -f $env:COMPUTERNAME, $serial) -Credit ("Version $ScriptVersion`r`n$ScriptAuthor") -StepNames @($steps | ForEach-Object { $_.Name })
     }
     catch {
         Write-Warning "Could not open the window, continuing in the console: $($_.Exception.Message)"
@@ -1312,7 +1323,7 @@ try {
     $htmlPath = Join-Path $OutputPath "$baseName.html"
     $report | ConvertTo-Json -Depth 6 | Out-File -FilePath $jsonPath -Encoding utf8
 
-    $body = '<h1>DiagVice: {0}</h1><p>{1}</p>' -f [System.Net.WebUtility]::HtmlEncode($env:COMPUTERNAME), $report['Generated']
+    $body = '<h1>DiagVice: {0}</h1><p>{1}<br>{2}</p>' -f [System.Net.WebUtility]::HtmlEncode($env:COMPUTERNAME), $report['Generated'], $report['Tool']
     foreach ($key in $titles.Keys) {
         if ($report.Contains($key)) { $body += ConvertTo-HtmlSection -Title $titles[$key] -Data $report[$key] }
     }
