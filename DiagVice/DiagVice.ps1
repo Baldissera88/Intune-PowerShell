@@ -401,6 +401,7 @@ function Get-EspCategoryStatus {
 }
 
 function Get-MdmEnrollment {
+    param([bool]$Unmanaged)
     $rows = @()
     $base = 'HKLM:\SOFTWARE\Microsoft\Enrollments'
     if (-not (Test-Path $base)) { return $rows }
@@ -454,7 +455,10 @@ function Get-MdmEnrollment {
         }
     }
     $intune = @($rows | Where-Object { $_.ProviderID -eq 'MS DM Server' })
-    if ($intune.Count -eq 0) {
+    if ($intune.Count -eq 0 -and $Unmanaged) {
+        Add-Finding Info 'MDM' 'This device is not joined to Entra ID or a domain and is not enrolled in Intune.' 'Nothing to diagnose for enrollment. Expected on an unmanaged device, or in OOBE before the Autopilot profile is downloaded.'
+    }
+    elseif ($intune.Count -eq 0) {
         Add-Finding Error 'MDM' 'No Intune MDM enrollment found.' 'Check MDM user scope, Intune license, enrollment restrictions and the DeviceManagement event log.'
     }
     elseif ($intune.Count -gt 1) {
@@ -730,21 +734,22 @@ function Get-EventErrorCodes {
     $counts = @{}
     foreach ($entry in $Events) {
         if ($entry.LevelId -notin 1, 2, 3) { continue }
+        if ($entry.Log -like 'AppXDeploymentServer*') { continue }
         foreach ($match in [regex]::Matches([string]$entry.Message, '0x[0-9a-fA-F]{8}')) {
             $code = $match.Value.ToLower()
-            if ($code -eq '0x00000000') { continue }
+            if ($code -notmatch '^0x[89cd]') { continue }
             if ($counts.ContainsKey($code)) { $counts[$code]++ } else { $counts[$code] = 1 }
         }
     }
     $rows = foreach ($code in $counts.Keys) {
-        [pscustomobject]@{ Code = $code; Count = $counts[$code]; Meaning = (Resolve-ErrorCode $code) -replace '^0x[0-9a-f]{8}\s*', '' }
+        [pscustomobject]@{ Code = $code; Count = $counts[$code]; Known = $script:KnownErrors.ContainsKey($code); Meaning = (Resolve-ErrorCode $code) -replace '^0x[0-9a-f]{8}\s*', '' }
     }
     return @($rows | Sort-Object Count -Descending)
 }
 
 function Test-TlsEndpoint {
-    param([string]$HostName, [string]$Purpose, [int]$Port = 443, [int]$TimeoutMs = 5000)
-    $result = [ordered]@{ Host = $HostName; Purpose = $Purpose; Address = ''; Tcp = $false; Tls = $false; Ms = ''; Issuer = ''; Error = '' }
+    param([string]$HostName, [string]$Purpose, [int]$Port = 443, [int]$TimeoutMs = 5000, [switch]$TcpOnly)
+    $result = [ordered]@{ Host = $HostName; Port = $Port; Purpose = $Purpose; Address = ''; Tcp = $false; Tls = $false; Ms = ''; Issuer = ''; Error = '' }
     try { $result.Address = ([System.Net.Dns]::GetHostAddresses($HostName) | Select-Object -First 1).IPAddressToString }
     catch {
         $result.Error = 'DNS: ' + $_.Exception.Message
@@ -758,6 +763,10 @@ function Test-TlsEndpoint {
         $client.EndConnect($async)
         $result.Tcp = $true
         $result.Ms = $watch.ElapsedMilliseconds
+        if ($TcpOnly) {
+            $result.Tls = 'n/a'
+            return [pscustomobject]$result
+        }
         $callback = [System.Net.Security.RemoteCertificateValidationCallback] { $true }
         $ssl = New-Object System.Net.Security.SslStream($client.GetStream(), $false, $callback)
         $ssl.AuthenticateAsClient($HostName, $null, [System.Security.Authentication.SslProtocols]::Tls12, $false)
@@ -812,7 +821,7 @@ function Test-Endpoints {
         @{ Host = 'login.live.com'; Purpose = 'Autopilot / device identity' }
         @{ Host = 'enrollment.manage.microsoft.com'; Purpose = 'Intune enrollment' }
         @{ Host = 'manage.microsoft.com'; Purpose = 'Intune service' }
-        @{ Host = 'dl.delivery.mp.microsoft.com'; Purpose = 'Windows Update / Delivery Optimization' }
+        @{ Host = 'dl.delivery.mp.microsoft.com'; Purpose = 'Windows Update / Delivery Optimization'; Port = 80; TcpOnly = $true }
         @{ Host = 'ekop.intel.com'; Purpose = 'TPM EK certificate (Intel)' }
         @{ Host = 'ekcert.spserv.microsoft.com'; Purpose = 'TPM EK certificate (Qualcomm)' }
         @{ Host = 'ftpm.amd.com'; Purpose = 'TPM EK certificate (AMD)' }
@@ -820,13 +829,15 @@ function Test-Endpoints {
     $knownIssuers = 'Microsoft|DigiCert|Baltimore|GlobalSign|Sectigo|USERTrust|Entrust|Amazon|Google|IdenTrust|Let.s Encrypt|GoDaddy|Intel|Advanced Micro|AMD|Qualcomm'
     $rows = @()
     foreach ($target in $targets) {
-        $row = Test-TlsEndpoint -HostName $target.Host -Purpose $target.Purpose
+        $port = if ($target.Port) { $target.Port } else { 443 }
+        $row = Test-TlsEndpoint -HostName $target.Host -Purpose $target.Purpose -Port $port -TcpOnly:([bool]$target.TcpOnly)
         $rows += $row
         $tpmOnly = $target.Purpose -like 'TPM*'
         if (-not $row.Tcp) {
             $severity = if ($tpmOnly) { 'Info' } else { 'Error' }
-            Add-Finding $severity 'Network' "Cannot reach $($target.Host):443 ($($target.Purpose)). $($row.Error)" 'The test connects directly. If the network requires a proxy, compare with the WinHTTP proxy setting; otherwise open the endpoint in the firewall.'
+            Add-Finding $severity 'Network' "Cannot reach $($target.Host):$port ($($target.Purpose)). $($row.Error)" 'The test connects directly. If the network requires a proxy, compare with the WinHTTP proxy setting; otherwise open the endpoint in the firewall.'
         }
+        elseif ($target.TcpOnly) { }
         elseif (-not $row.Tls) {
             Add-Finding Warning 'Network' "TLS handshake failed to $($target.Host) ($($target.Purpose)). $($row.Error)" 'Something on the path interferes with TLS.'
         }
@@ -1042,6 +1053,7 @@ function New-DiagWindow {
     $list.FullRowSelect = $true
     $list.HideSelection = $false
     $list.MultiSelect = $false
+    $list.ShowItemToolTips = $true
     $list.Location = New-Object System.Drawing.Point(250, 72)
     $list.Size = New-Object System.Drawing.Size(515, 270)
     [void]$list.Columns.Add('Severity', 70)
@@ -1175,7 +1187,11 @@ $steps = @(
     }
     @{ Name = 'Hybrid join'; Action = { $report['Hybrid'] = Get-HybridJoinState -ProfileIsHybrid $profileIsHybrid -Device $device } }
     @{ Name = 'TPM'; Action = { $report['Tpm'] = Get-TpmInfo -AttestationRequired $selfDeploying } }
-    @{ Name = 'MDM enrollment'; Action = { $report['MdmEnrollment'] = @(Get-MdmEnrollment) } }
+    @{ Name = 'MDM enrollment'; Action = {
+            $unmanaged = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO' -and -not $autopilot.Contains('CloudAssignedTenantId'))
+            $report['MdmEnrollment'] = @(Get-MdmEnrollment -Unmanaged $unmanaged)
+        }
+    }
     @{ Name = 'Enrollment Status Page'; Action = {
             $report['EspCategories'] = @(Get-EspCategoryStatus)
             $appNames = Get-ImeAppNames
@@ -1199,8 +1215,8 @@ $steps = @(
             $report['Events'] = @($events | Select-Object Time, Level, Log, Id, Message)
             $errorCodes = @(Get-EventErrorCodes -Events $events)
             $report['EventErrorCodes'] = $errorCodes
-            foreach ($code in ($errorCodes | Select-Object -First 8)) {
-                $severity = if ($code.Meaning) { 'Warning' } else { 'Info' }
+            foreach ($code in ($errorCodes | Select-Object -First 5)) {
+                $severity = if ($code.Known) { 'Warning' } else { 'Info' }
                 Add-Finding $severity 'Events' "Error code $($code.Code) seen $($code.Count) time(s) in event logs. $($code.Meaning)" 'Find the code in the event timeline to see which component reported it.'
             }
         }
@@ -1261,7 +1277,7 @@ Write-Section 'Platform scripts' ($report['Scripts'] | Select-Object ScriptId, R
 Write-Section 'IME log errors (latest 10)' ($report['ImeLogErrors'] | Select-Object -Last 10)
 if (-not $SkipNetwork) {
     Write-Section 'Network' $report['Network']
-    Write-Section 'Endpoints' ($report['Endpoints'] | Select-Object Host, Tcp, Tls, Ms, Error)
+    Write-Section 'Endpoints' ($report['Endpoints'] | Select-Object Host, Port, Tcp, Tls, Ms, Error)
 }
 Write-Section 'Other' $report['Misc']
 Write-Section 'Event timeline, warnings and errors (latest 25)' ($events | Where-Object { $_.LevelId -in 1, 2, 3 } | Select-Object -Last 25 | Select-Object Time, Log, Id, Message)
@@ -1325,6 +1341,7 @@ if ($ui) {
         [void]$item.SubItems.Add($finding.Area)
         [void]$item.SubItems.Add($finding.Message)
         $item.Tag = $finding.Message + "`r`n`r`n" + $finding.Recommendation
+        $item.ToolTipText = $finding.Message
         switch ($finding.Severity) {
             'Error' { $item.BackColor = [System.Drawing.Color]::MistyRose }
             'Warning' { $item.BackColor = [System.Drawing.Color]::LemonChiffon }
