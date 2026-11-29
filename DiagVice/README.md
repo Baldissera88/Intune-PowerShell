@@ -4,7 +4,7 @@ A single PowerShell script that diagnoses Windows Autopilot and Intune enrollmen
 
 It runs in OOBE (Shift+F10) and in the full OS. No modules and no Graph access are needed.
 
-Status: first version, not yet verified on a device. Expect fixes.
+Status: version 1.0 ran on one unmanaged PC. Everything added since then, including the verdict, phases, window layout and languages in 1.2.0, has not been run on a device yet. Expect fixes.
 
 ## Usage
 
@@ -27,11 +27,27 @@ Run elevated.
 | Parameter | Purpose |
 |---|---|
 | `-Gui` | Show the window instead of relying on console output. |
+| `-Advanced` | With `-Gui`, open the window with the details (findings list, log, report buttons) already expanded. |
+| `-Language` | `auto` (default), `da`, `en`, `de`, `fr` or `it`. Language of the window, the console summary and the reports. `auto` uses the Windows display language and falls back to English. |
 | `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. |
 | `-Days` | How far back to read event logs. Default 7. |
 | `-SkipNetwork` | Skip endpoint, TLS and time checks. |
 | `-OutputPath` | Folder for reports. Default `C:\ProgramData\DiagVice`. |
 | `-PassThru` | Return the report object to the pipeline. |
+
+## Window
+
+The default view is built for a first-line supporter:
+
+- A verdict with a colour: red when a problem was found, amber for things to check, green when nothing was found, grey while running or when the device is simply not managed.
+- A conclusion in one sentence and a short numbered list under "Do this now". The verdict shows the most likely root cause: the highest severity first, and within it the finding that usually causes the others (clock and network, TPM, profile, join, enrollment, ESP, apps).
+- A phase line with five phases: Profile, Join, Enrollment, Device setup and User setup. A phase after a failed phase is shown as pending.
+- `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, phases, steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run.
+- `Show details` expands the findings list (with the steps for the selected finding), the log, `Open report` and `All details`. `-Advanced` starts expanded.
+
+## Languages
+
+Danish, English, German, French and Italian. The drop-down in the window header switches every text immediately without running the checks again. In the console and the reports the language comes from `-Language`. Raw technical data (registry values, event messages, error code descriptions, the `All details` tables) stays in English.
 
 ## What it checks
 
@@ -47,6 +63,6 @@ Run elevated.
 
 ## Output
 
-An HTML and a JSON report are written to the output folder. The endpoint test connects directly and does not use a proxy.
+An HTML report, a JSON report and a plain-text summary for tickets are written to the output folder. The HTML report starts with the verdict, the phases and the steps. In the JSON report each finding has `Id`, `Severity`, `Area`, `Priority`, `Message`, `Steps` and `Values`; `Verdict` and `Phases` are included. The endpoint test connects directly and does not use a proxy.
 
 Branding for the window (title and colour) is set with `$BrandTitle` and `$BrandColor` in the main section of the script.
