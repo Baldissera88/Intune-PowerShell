@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.2.0
+.VERSION 1.3.0
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,8 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.3.0 Save the log package to a USB drive, or send it to Azure Blob Storage with a write-only SAS
+      (-UploadUrl or DiagVice.config.json).
 1.2.0 The window is now the default; -Console gives console output only. Plain-language verdict
       with numbered steps, five phases, copy to ticket, a simple and a detailed window view,
       and five languages (da, en, de, fr, it).
@@ -80,6 +82,12 @@
 .PARAMETER Advanced
     Open the window with the details (findings list, log, report buttons) expanded.
 
+.PARAMETER UploadUrl
+    Azure Blob Storage container address with a SAS token, used by "Send to support" and by
+    -Console -Collect. The SAS must be write-only (permissions c, w or a; no read, list or delete),
+    https and not expired, otherwise upload is disabled. Can also be set as UploadUrl in a
+    DiagVice.config.json next to the script or in the output folder. Never put the address in the script.
+
 .PARAMETER Language
     Language of the window, the console summary and the reports: auto, da, en, de, fr or it.
     Auto uses the Windows display language and falls back to English.
@@ -106,6 +114,7 @@ param(
     [switch]$Console,
     [switch]$Gui,
     [switch]$Advanced,
+    [string]$UploadUrl,
     [ValidateSet('auto', 'da', 'en', 'de', 'fr', 'it')][string]$Language = 'auto',
     [switch]$PassThru
 )
@@ -244,6 +253,19 @@ $script:Text = @{
             LogCollectFailed = 'Collection failed: {0}'
             LogCopied = 'The summary was copied to the clipboard.'
             LogCopyFailed = 'Could not copy to the clipboard: {0}'
+            BtnUsb = 'Save to USB'
+            BtnSend = 'Send to support'
+            LogUsbNone = 'No USB drive found. Insert a USB drive and try again.'
+            LogUsbSaved = 'Saved to USB: {0}'
+            LogUsbFailed = 'Could not save to USB: {0}'
+            LogSending = 'Sending logs to {0}...'
+            LogSent = 'Sent to support: {0}'
+            LogSendFailed = 'Could not send the logs: {0}'
+            LogUploadRejected = 'Upload is disabled: {0}'
+            UploadNotHttps = 'the upload address is not a valid https address.'
+            UploadNotBlob = 'the upload address is not an Azure Blob Storage address.'
+            UploadPermissions = 'the SAS must be write-only (permissions c, w or a) and signed.'
+            UploadExpired = 'the SAS has expired.'
             ConsoleFindings = 'Findings'
             ConsolePhases = 'Phases'
             ConsoleWindowClosed = 'The window was closed before the checks finished. The results are in the console and the report.'
@@ -601,6 +623,19 @@ $script:Text = @{
             LogCollectFailed = 'Indsamlingen fejlede: {0}'
             LogCopied = 'Opsummeringen er kopieret til udklipsholderen.'
             LogCopyFailed = 'Kunne ikke kopiere til udklipsholderen: {0}'
+            BtnUsb = 'Gem på USB'
+            BtnSend = 'Send til support'
+            LogUsbNone = 'Ingen USB-nøgle fundet. Sæt en USB-nøgle i, og prøv igen.'
+            LogUsbSaved = 'Gemt på USB: {0}'
+            LogUsbFailed = 'Kunne ikke gemme på USB: {0}'
+            LogSending = 'Sender logs til {0}...'
+            LogSent = 'Sendt til support: {0}'
+            LogSendFailed = 'Kunne ikke sende logs: {0}'
+            LogUploadRejected = 'Upload er slået fra: {0}'
+            UploadNotHttps = 'uploadadressen er ikke en gyldig https-adresse.'
+            UploadNotBlob = 'uploadadressen er ikke en Azure Blob Storage-adresse.'
+            UploadPermissions = 'SAS-nøglen skal være skrive-kun (rettighederne c, w eller a) og signeret.'
+            UploadExpired = 'SAS-nøglen er udløbet.'
             ConsoleFindings = 'Fund'
             ConsolePhases = 'Faser'
             ConsoleWindowClosed = 'Vinduet blev lukket, før kontrollerne var færdige. Resultaterne står i konsollen og i rapporten.'
@@ -958,6 +993,19 @@ $script:Text = @{
             LogCollectFailed = 'Das Sammeln ist fehlgeschlagen: {0}'
             LogCopied = 'Die Zusammenfassung wurde in die Zwischenablage kopiert.'
             LogCopyFailed = 'Das Kopieren in die Zwischenablage ist fehlgeschlagen: {0}'
+            BtnUsb = 'Auf USB speichern'
+            BtnSend = 'An Support senden'
+            LogUsbNone = 'Kein USB-Laufwerk gefunden. USB-Laufwerk anschließen und erneut versuchen.'
+            LogUsbSaved = 'Auf USB gespeichert: {0}'
+            LogUsbFailed = 'Speichern auf USB fehlgeschlagen: {0}'
+            LogSending = 'Protokolle werden an {0} gesendet...'
+            LogSent = 'An den Support gesendet: {0}'
+            LogSendFailed = 'Die Protokolle konnten nicht gesendet werden: {0}'
+            LogUploadRejected = 'Upload ist deaktiviert: {0}'
+            UploadNotHttps = 'die Upload-Adresse ist keine gültige https-Adresse.'
+            UploadNotBlob = 'die Upload-Adresse ist keine Azure Blob Storage-Adresse.'
+            UploadPermissions = 'die SAS darf nur Schreibrechte haben (Berechtigungen c, w oder a) und muss signiert sein.'
+            UploadExpired = 'die SAS ist abgelaufen.'
             ConsoleFindings = 'Befunde'
             ConsolePhases = 'Phasen'
             ConsoleWindowClosed = 'Das Fenster wurde geschlossen, bevor die Prüfungen beendet waren. Die Ergebnisse stehen in der Konsole und im Bericht.'
@@ -1315,6 +1363,19 @@ $script:Text = @{
             LogCollectFailed = 'La collecte a échoué : {0}'
             LogCopied = 'Le résumé a été copié dans le presse-papiers.'
             LogCopyFailed = 'Impossible de copier dans le presse-papiers : {0}'
+            BtnUsb = 'Enregistrer sur USB'
+            BtnSend = 'Envoyer au support'
+            LogUsbNone = 'Aucune clé USB trouvée. Insérez une clé USB et réessayez.'
+            LogUsbSaved = 'Enregistré sur USB : {0}'
+            LogUsbFailed = 'Impossible d''enregistrer sur USB : {0}'
+            LogSending = 'Envoi des journaux vers {0}...'
+            LogSent = 'Envoyé au support : {0}'
+            LogSendFailed = 'Impossible d''envoyer les journaux : {0}'
+            LogUploadRejected = 'L''envoi est désactivé : {0}'
+            UploadNotHttps = 'l''adresse d''envoi n''est pas une adresse https valide.'
+            UploadNotBlob = 'l''adresse d''envoi n''est pas une adresse Azure Blob Storage.'
+            UploadPermissions = 'la SAS doit être en écriture seule (autorisations c, w ou a) et signée.'
+            UploadExpired = 'la SAS a expiré.'
             ConsoleFindings = 'Constats'
             ConsolePhases = 'Phases'
             ConsoleWindowClosed = 'La fenêtre a été fermée avant la fin des vérifications. Les résultats sont dans la console et dans le rapport.'
@@ -1672,6 +1733,19 @@ $script:Text = @{
             LogCollectFailed = 'Raccolta non riuscita: {0}'
             LogCopied = 'Il riepilogo è stato copiato negli appunti.'
             LogCopyFailed = 'Impossibile copiare negli appunti: {0}'
+            BtnUsb = 'Salva su USB'
+            BtnSend = 'Invia al supporto'
+            LogUsbNone = 'Nessuna unità USB trovata. Inserisci un''unità USB e riprova.'
+            LogUsbSaved = 'Salvato su USB: {0}'
+            LogUsbFailed = 'Impossibile salvare su USB: {0}'
+            LogSending = 'Invio dei log a {0}...'
+            LogSent = 'Inviato al supporto: {0}'
+            LogSendFailed = 'Impossibile inviare i log: {0}'
+            LogUploadRejected = 'Il caricamento è disattivato: {0}'
+            UploadNotHttps = 'l''indirizzo di caricamento non è un indirizzo https valido.'
+            UploadNotBlob = 'l''indirizzo di caricamento non è un indirizzo di Azure Blob Storage.'
+            UploadPermissions = 'la SAS deve essere di sola scrittura (autorizzazioni c, w o a) e firmata.'
+            UploadExpired = 'la SAS è scaduta.'
             ConsoleFindings = 'Rilevamenti'
             ConsolePhases = 'Fasi'
             ConsoleWindowClosed = 'La finestra è stata chiusa prima del termine dei controlli. I risultati sono nella console e nel rapporto.'
@@ -3377,14 +3451,18 @@ function New-DiagWindow {
     $buttons = @{}
     foreach ($entry in @(
             @{ Key = 'Copy'; X = 15 }
-            @{ Key = 'Toggle'; X = 175 }
-            @{ Key = 'Collect'; X = 335 }
-            @{ Key = 'Close'; X = 615 }
+            @{ Key = 'Toggle'; X = 141 }
+            @{ Key = 'Collect'; X = 267 }
+            @{ Key = 'Usb'; X = 393 }
+            @{ Key = 'Send'; X = 519 }
+            @{ Key = 'Close'; X = 645 }
         )) {
         $button = New-Object System.Windows.Forms.Button
-        $button.Size = New-Object System.Drawing.Size(150, 30)
+        $button.Size = New-Object System.Drawing.Size(120, 30)
         $button.Location = New-Object System.Drawing.Point($entry.X, 390)
+        $button.AutoEllipsis = $true
         $button.Enabled = ($entry.Key -eq 'Toggle' -or $entry.Key -eq 'Close')
+        if ($entry.Key -eq 'Send') { $button.Visible = $false }
         $form.Controls.Add($button)
         $buttons[$entry.Key] = $button
     }
@@ -3448,6 +3526,8 @@ function New-DiagWindow {
             Set-DiagDetails -Ui $state -Visible (-not $state.DetailsVisible)
         })
     $buttons['Collect'].Add_Click({ Invoke-DiagCollect -Ui ($this.FindForm().Tag) -Button $this })
+    $buttons['Usb'].Add_Click({ Invoke-DiagUsb -Ui ($this.FindForm().Tag) -Button $this })
+    $buttons['Send'].Add_Click({ Invoke-DiagSend -Ui ($this.FindForm().Tag) -Button $this })
     $buttons['OpenReport'].Add_Click({
             $state = $this.FindForm().Tag
             try { Start-Process $state.HtmlPath -ErrorAction Stop }
@@ -3474,6 +3554,7 @@ function New-DiagWindow {
         Buttons = $buttons; DetailsPanel = $detailsPanel; DetailsVisible = $false
         Done = $false; Findings = @(); Phases = @(); Report = $null; Titles = $null
         HtmlPath = $null; JsonPath = $null; TxtPath = $null; OutputPath = $null; BaseName = $null
+        ZipPath = $null; UploadUrl = $null; UploadTarget = $null
         ErrorCount = 0; WarningCount = 0
     }
     $form.Tag = $window
@@ -3573,6 +3654,8 @@ function Update-DiagLanguage {
     $Ui.Buttons['Copy'].Text = Get-UiText 'BtnCopy' $lang
     $Ui.Buttons['Toggle'].Text = Get-UiText $toggleKey $lang
     $Ui.Buttons['Collect'].Text = Get-UiText 'BtnCollect' $lang
+    $Ui.Buttons['Usb'].Text = Get-UiText 'BtnUsb' $lang
+    $Ui.Buttons['Send'].Text = Get-UiText 'BtnSend' $lang
     $Ui.Buttons['Close'].Text = Get-UiText 'BtnClose' $lang
     $Ui.Buttons['OpenReport'].Text = Get-UiText 'BtnOpenReport' $lang
     $Ui.Buttons['AllDetails'].Text = Get-UiText 'BtnAllDetails' $lang
@@ -3657,35 +3740,154 @@ function Copy-DiagTicket {
     }
 }
 
+function Test-UploadUrl {
+    param([string]$Url)
+    $result = @{ Ok = $false; Reason = ''; Target = '' }
+    $uri = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') {
+        $result.Reason = 'UploadNotHttps'
+        return $result
+    }
+    if ($uri.Host -notmatch '\.blob\.core\.windows\.net$') {
+        $result.Reason = 'UploadNotBlob'
+        return $result
+    }
+    $query = @{}
+    foreach ($pair in $uri.Query.TrimStart('?').Split('&')) {
+        $parts = $pair.Split('=', 2)
+        if ($parts.Count -eq 2) { $query[$parts[0]] = [Uri]::UnescapeDataString($parts[1]) }
+    }
+    # Only create, write and add are accepted. A SAS that can read, list or delete is refused.
+    if (-not $query['sig'] -or [string]$query['sp'] -notmatch '^[acw]+$') {
+        $result.Reason = 'UploadPermissions'
+        return $result
+    }
+    if ($query['se']) {
+        $expiry = [datetime]::MinValue
+        $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+        if ([datetime]::TryParse([string]$query['se'], [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$expiry) -and $expiry -lt [datetime]::UtcNow) {
+            $result.Reason = 'UploadExpired'
+            return $result
+        }
+    }
+    $result.Ok = $true
+    $result.Target = $uri.Host + $uri.AbsolutePath
+    return $result
+}
+
+function Hide-UploadSecret {
+    param([string]$Text)
+    return ($Text -replace 'sig=[^&\s"'']+', 'sig=***')
+}
+
+function Send-DiagUpload {
+    param([string]$ZipPath, [string]$Url)
+    $uri = [Uri]$Url
+    $name = Split-Path $ZipPath -Leaf
+    $target = '{0}://{1}{2}/{3}{4}' -f $uri.Scheme, $uri.Host, $uri.AbsolutePath.TrimEnd('/'), [Uri]::EscapeDataString($name), $uri.Query
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -Uri $target -Method Put -InFile $ZipPath -Headers @{ 'x-ms-blob-type' = 'BlockBlob' } -ContentType 'application/zip' -UseBasicParsing -ErrorAction Stop | Out-Null
+    return $name
+}
+
+function Copy-DiagToUsb {
+    param([string[]]$Files)
+    $letters = @()
+    try {
+        $letters += Get-Disk -ErrorAction Stop | Where-Object { $_.BusType -eq 'USB' } | Get-Partition -ErrorAction Stop |
+            Where-Object { $_.DriveLetter } | ForEach-Object { [string]$_.DriveLetter + ':' }
+    }
+    catch { }
+    try { $letters += Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=2' -ErrorAction Stop | ForEach-Object { $_.DeviceID } } catch { }
+    $letter = $letters | Where-Object { $_ -and (Test-Path ($_ + '\')) } | Select-Object -Unique | Select-Object -First 1
+    if (-not $letter) { return $null }
+    $target = Join-Path ($letter + '\') 'DiagVice'
+    New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+    foreach ($file in $Files) {
+        if ($file -and (Test-Path $file)) { Copy-Item $file $target -Force -ErrorAction Stop }
+    }
+    return $target
+}
+
+function Get-DiagZip {
+    param($Ui)
+    if ($Ui.ZipPath -and (Test-Path $Ui.ZipPath)) { return $Ui.ZipPath }
+    Add-DiagLog $Ui (Get-UiText 'LogCollecting')
+    $folder = Join-Path $Ui.OutputPath ($Ui.BaseName + '-logs')
+    Invoke-LogCollection -Folder $folder | Out-Null
+    foreach ($path in $Ui.JsonPath, $Ui.HtmlPath, $Ui.TxtPath) {
+        if ($path -and (Test-Path $path)) { Copy-Item $path $folder -Force -ErrorAction SilentlyContinue }
+    }
+    $zip = $folder + '.zip'
+    Compress-Archive -Path (Join-Path $folder '*') -DestinationPath $zip -Force
+    $Ui.ZipPath = $zip
+    Add-DiagLog $Ui ((Get-UiText 'LogCollected') -f $zip)
+    return $zip
+}
+
 function Invoke-DiagCollect {
     param($Ui, $Button)
     if ($Ui.Form.IsDisposed) { return }
     $Button.Enabled = $false
-    Add-DiagLog $Ui (Get-UiText 'LogCollecting')
-    try {
-        $folder = Join-Path $Ui.OutputPath ($Ui.BaseName + '-logs')
-        Invoke-LogCollection -Folder $folder
-        foreach ($path in $Ui.JsonPath, $Ui.HtmlPath, $Ui.TxtPath) {
-            if ($path -and (Test-Path $path)) { Copy-Item $path $folder -Force -ErrorAction SilentlyContinue }
-        }
-        $zip = $folder + '.zip'
-        Compress-Archive -Path (Join-Path $folder '*') -DestinationPath $zip -Force
-        Add-DiagLog $Ui ((Get-UiText 'LogCollected') -f $zip)
-    }
+    try { Get-DiagZip $Ui | Out-Null }
     catch {
         Add-DiagLog $Ui ((Get-UiText 'LogCollectFailed') -f $_.Exception.Message)
         if (-not $Ui.Form.IsDisposed) { $Button.Enabled = $true }
     }
 }
 
+function Invoke-DiagUsb {
+    param($Ui, $Button)
+    if ($Ui.Form.IsDisposed) { return }
+    $Button.Enabled = $false
+    try {
+        $zip = Get-DiagZip $Ui | Select-Object -Last 1
+        $target = Copy-DiagToUsb -Files @($zip, $Ui.TxtPath, $Ui.HtmlPath)
+        if ($target) { Add-DiagLog $Ui ((Get-UiText 'LogUsbSaved') -f $target) }
+        else { Add-DiagLog $Ui (Get-UiText 'LogUsbNone') }
+    }
+    catch { Add-DiagLog $Ui ((Get-UiText 'LogUsbFailed') -f $_.Exception.Message) }
+    if (-not $Ui.Form.IsDisposed) { $Button.Enabled = $true }
+}
+
+function Invoke-DiagSend {
+    param($Ui, $Button)
+    if ($Ui.Form.IsDisposed -or -not $Ui.UploadUrl) { return }
+    $Button.Enabled = $false
+    try {
+        $zip = Get-DiagZip $Ui | Select-Object -Last 1
+        Add-DiagLog $Ui ((Get-UiText 'LogSending') -f $Ui.UploadTarget)
+        $name = Send-DiagUpload -ZipPath $zip -Url $Ui.UploadUrl
+        Add-DiagLog $Ui ((Get-UiText 'LogSent') -f $name)
+    }
+    catch { Add-DiagLog $Ui ((Get-UiText 'LogSendFailed') -f (Hide-UploadSecret $_.Exception.Message)) }
+    if (-not $Ui.Form.IsDisposed) { $Button.Enabled = $true }
+}
+
 # Main
 
-$ScriptVersion = '1.2.0'
+$ScriptVersion = '1.3.0'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 $BrandColor = '#0067b8'
 
 $script:Lang = Resolve-DiagLanguage -Requested $Language
+
+# The upload address is never stored in the script: parameter first, then a config file.
+$uploadAddress = $UploadUrl
+$configPaths = @()
+if ($PSScriptRoot) { $configPaths += Join-Path $PSScriptRoot 'DiagVice.config.json' }
+$configPaths += Join-Path $OutputPath 'DiagVice.config.json'
+foreach ($configPath in $configPaths) {
+    if (-not $uploadAddress -and (Test-Path $configPath)) {
+        try { $uploadAddress = [string](Get-Content $configPath -Raw -ErrorAction Stop | ConvertFrom-Json).UploadUrl } catch { }
+    }
+}
+$uploadCheck = $null
+if ($uploadAddress) {
+    $uploadCheck = Test-UploadUrl -Url $uploadAddress
+    if (-not $uploadCheck.Ok) { Write-Warning ((Get-UiText 'LogUploadRejected') -f (Get-UiText $uploadCheck.Reason)) }
+}
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
@@ -3900,6 +4102,13 @@ try {
         $zipPath = "$collectFolder.zip"
         Compress-Archive -Path (Join-Path $collectFolder '*') -DestinationPath $zipPath -Force
         Write-Host ('{0}: {1}' -f (Get-UiText 'ConsoleLogs'), $zipPath)
+        if ($uploadCheck -and $uploadCheck.Ok) {
+            try {
+                $sentName = Send-DiagUpload -ZipPath $zipPath -Url $uploadAddress
+                Write-Host ((Get-UiText 'LogSent') -f $sentName)
+            }
+            catch { Write-Warning ((Get-UiText 'LogSendFailed') -f (Hide-UploadSecret $_.Exception.Message)) }
+        }
     }
 }
 catch {
@@ -3933,6 +4142,16 @@ elseif ($ui) {
         $ui.Buttons['AllDetails'].Enabled = $true
         $ui.Buttons['Copy'].Enabled = $true
         $ui.Buttons['Collect'].Enabled = $true
+        $ui.Buttons['Usb'].Enabled = $true
+        if ($uploadCheck -and $uploadCheck.Ok) {
+            $ui.UploadUrl = $uploadAddress
+            $ui.UploadTarget = $uploadCheck.Target
+            $ui.Buttons['Send'].Visible = $true
+            $ui.Buttons['Send'].Enabled = $true
+        }
+        elseif ($uploadCheck) {
+            Add-DiagLog $ui ((Get-UiText 'LogUploadRejected') -f (Get-UiText $uploadCheck.Reason))
+        }
     }
 
     while (-not $ui.Form.IsDisposed -and $ui.Form.Visible) {

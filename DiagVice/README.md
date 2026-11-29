@@ -4,7 +4,7 @@ A single PowerShell script that diagnoses Windows Autopilot and Intune enrollmen
 
 It runs in OOBE (Shift+F10) and in the full OS. No modules and no Graph access are needed.
 
-Status: version 1.0 ran on one unmanaged PC. Everything added since then, including the verdict, phases, window layout and languages in 1.2.0, has not been run on a device yet. Expect fixes.
+Status: version 1.0 ran on one unmanaged PC. Everything added since then, including the verdict, phases, window layout and languages in 1.2.0 and the USB and upload transfer in 1.3.0, has not been run on a device yet. Expect fixes.
 
 ## Usage
 
@@ -29,6 +29,7 @@ Run elevated.
 | `-Console` | Do not open the window; write everything to the console. Used automatically when the session is not interactive. |
 | `-Advanced` | Open the window with the details (findings list, log, report buttons) already expanded. |
 | `-Language` | `auto` (default), `da`, `en`, `de`, `fr` or `it`. Language of the window, the console summary and the reports. `auto` uses the Windows display language and falls back to English. |
+| `-UploadUrl` | Azure Blob Storage container address with a write-only SAS. Enables "Send to support". See below. |
 | `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. |
 | `-Days` | How far back to read event logs. Default 7. |
 | `-SkipNetwork` | Skip endpoint, TLS and time checks. |
@@ -44,6 +45,25 @@ The default view is built for a first-line supporter:
 - A phase line with five phases: Profile, Join, Enrollment, Device setup and User setup. A phase after a failed phase is shown as pending.
 - `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, phases, steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run.
 - `Show details` expands the findings list (with the steps for the selected finding), the log, `Open report` and `All details`. `-Advanced` starts expanded.
+
+## Getting the logs off the device
+
+The window has two ways to hand over the log package (a zip with the reports, IME logs, MDM diagnostics cab, event logs and registry exports):
+
+- **Save to USB** copies the zip, the ticket text and the HTML report to a `DiagVice` folder on the first USB drive found. Needs no setup and no network.
+- **Send to support** uploads the zip to an Azure Blob Storage container. The button is only shown when an upload address is configured.
+
+The upload address is a container URL with a SAS token. It is never stored in the script. Give it with `-UploadUrl`, or put it in a `DiagVice.config.json` next to the script or in the output folder:
+
+```json
+{ "UploadUrl": "https://<account>.blob.core.windows.net/<container>?sv=...&sp=c&se=...&spr=https&sig=..." }
+```
+
+The script refuses the address unless it is https, points at `*.blob.core.windows.net`, is signed, has not expired, and only has the permissions create, write or add. A SAS that can read, list or delete is rejected, so the address cannot be used to see what other devices uploaded. The signature is never written to the log.
+
+Recommended SAS: a private container, permission **Create** only, HTTPS only, a short expiry, and issued from a stored access policy so it can be revoked. The log package contains user names, tenant and device IDs, so only upload to storage owned by the organisation the device belongs to.
+
+With `-Console -Collect`, the zip is uploaded automatically when a valid address is configured.
 
 ## Languages
 
