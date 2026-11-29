@@ -25,8 +25,9 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
-1.2.0 Plain-language verdict with numbered steps, five phases, copy to ticket, a simple and a
-      detailed window view, and five languages (da, en, de, fr, it).
+1.2.0 The window is now the default; -Console gives console output only. Plain-language verdict
+      with numbered steps, five phases, copy to ticket, a simple and a detailed window view,
+      and five languages (da, en, de, fr, it).
 1.1.0 Version and author shown in the window. Less event log noise, unmanaged devices
       reported as information, TCP-only test for the delivery endpoint, safe window close.
 1.0.0 Initial release.
@@ -67,13 +68,17 @@
 .PARAMETER Collect
     Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip.
 
+.PARAMETER Console
+    Do not open the window; write everything to the console. The window is the default: it shows
+    live progress per check, a verdict with the steps to take, the phases of the Autopilot flow,
+    and buttons to copy a summary to a ticket, show details and collect logs. The console is also
+    used automatically when the session is not interactive or the window cannot be opened.
+
 .PARAMETER Gui
-    Show a window with live progress per check, a verdict with the steps to take, the phases of
-    the Autopilot flow, and buttons to copy a summary to a ticket, show details and collect logs.
-    Useful in OOBE.
+    Kept for compatibility. The window is already the default.
 
 .PARAMETER Advanced
-    With -Gui, open the window with the details (findings list, log, report buttons) expanded.
+    Open the window with the details (findings list, log, report buttons) expanded.
 
 .PARAMETER Language
     Language of the window, the console summary and the reports: auto, da, en, de, fr or it.
@@ -86,7 +91,10 @@
     .\DiagVice.ps1
 
 .EXAMPLE
-    .\DiagVice.ps1 -Collect -Days 2
+    .\DiagVice.ps1 -Advanced
+
+.EXAMPLE
+    .\DiagVice.ps1 -Console -Collect -Days 2
 #>
 [CmdletBinding()]
 param(
@@ -95,6 +103,7 @@ param(
     [int]$MaxEventsPerLog = 200,
     [switch]$SkipNetwork,
     [switch]$Collect,
+    [switch]$Console,
     [switch]$Gui,
     [switch]$Advanced,
     [ValidateSet('auto', 'da', 'en', 'de', 'fr', 'it')][string]$Language = 'auto',
@@ -3766,7 +3775,7 @@ $steps = @(
 if ($SkipNetwork) { $steps = @($steps | Where-Object { -not $_.Network }) }
 
 $ui = $null
-if ($Gui) {
+if (-not $Console -and [Environment]::UserInteractive) {
     try {
         $serial = ''
         try { $serial = (Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop).SerialNumber } catch { }

@@ -8,16 +8,16 @@ Status: version 1.0 ran on one unmanaged PC. Everything added since then, includ
 
 ## Usage
 
-Console output:
+Window with live progress, a verdict, the steps to take and buttons for ticket text and log collection (default):
 
 ```powershell
-.\DiagVice.ps1
+powershell.exe -STA -ExecutionPolicy Bypass -File .\DiagVice.ps1
 ```
 
-Window with live progress, findings and buttons for report and log collection:
+Console output only:
 
 ```powershell
-powershell.exe -STA -ExecutionPolicy Bypass -File .\DiagVice.ps1 -Gui
+.\DiagVice.ps1 -Console
 ```
 
 Run elevated.
@@ -26,8 +26,8 @@ Run elevated.
 
 | Parameter | Purpose |
 |---|---|
-| `-Gui` | Show the window instead of relying on console output. |
-| `-Advanced` | With `-Gui`, open the window with the details (findings list, log, report buttons) already expanded. |
+| `-Console` | Do not open the window; write everything to the console. Used automatically when the session is not interactive. |
+| `-Advanced` | Open the window with the details (findings list, log, report buttons) already expanded. |
 | `-Language` | `auto` (default), `da`, `en`, `de`, `fr` or `it`. Language of the window, the console summary and the reports. `auto` uses the Windows display language and falls back to English. |
 | `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. |
 | `-Days` | How far back to read event logs. Default 7. |
