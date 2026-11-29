@@ -3345,6 +3345,8 @@ function ConvertTo-HtmlSection {
 $script:ThemeName = 'Vice'
 $script:Palette = $null
 $script:DiagFonts = $null
+$script:PaintError = ''
+$script:PaintErrorShown = $false
 
 # Colours of the Vice family as 0xRRGGBB. Derived values are plain colours.
 $script:DiagPalettes = @{
@@ -3472,17 +3474,21 @@ function Measure-DiagText {
 function New-DiagRoundPath {
     param([System.Drawing.RectangleF]$Rect, [single]$Radius)
     $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $d = $Radius * 2
+    [single]$d = $Radius * 2
     if ($d -gt $Rect.Height) { $d = $Rect.Height }
     if ($d -gt $Rect.Width) { $d = $Rect.Width }
     if ($d -lt 1) {
         $path.AddRectangle($Rect)
         return $path
     }
-    $path.AddArc($Rect.X, $Rect.Y, $d, $d, 180, 90)
-    $path.AddArc(($Rect.Right - $d), $Rect.Y, $d, $d, 270, 90)
-    $path.AddArc(($Rect.Right - $d), ($Rect.Bottom - $d), $d, $d, 0, 90)
-    $path.AddArc($Rect.X, ($Rect.Bottom - $d), $d, $d, 90, 90)
+    [single]$x = $Rect.X
+    [single]$y = $Rect.Y
+    [single]$right = $Rect.Right - $d
+    [single]$bottom = $Rect.Bottom - $d
+    $path.AddArc($x, $y, $d, $d, [single]180, [single]90)
+    $path.AddArc($right, $y, $d, $d, [single]270, [single]90)
+    $path.AddArc($right, $bottom, $d, $d, [single]0, [single]90)
+    $path.AddArc($x, $bottom, $d, $d, [single]90, [single]90)
     $path.CloseFigure()
     return $path
 }
@@ -3547,7 +3553,7 @@ $script:PaintCard = {
         }
         $g.DrawPath($pen, $path)
     }
-    catch { }
+    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
     finally {
         foreach ($item in $fill, $pen, $barBrush, $path) { if ($item) { $item.Dispose() } }
     }
@@ -3567,7 +3573,7 @@ $script:PaintPill = {
         $flags = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine, NoPadding, NoPrefix, EndEllipsis'
         [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$tag['Text'], $script:DiagFonts[$tag['Font']], $ctl.ClientRectangle, $script:Palette[$tag['Fore']], $flags)
     }
-    catch { }
+    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
     finally {
         foreach ($item in $fill, $path) { if ($item) { $item.Dispose() } }
     }
@@ -3599,7 +3605,7 @@ $script:PaintTabs = {
             if ($i -eq $tag['Selected']) { $g.FillRectangle($accent, $item['X'], ($height - 3), $item['W'], 3) }
         }
     }
-    catch { }
+    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
     finally {
         foreach ($item in $pen, $accent) { if ($item) { $item.Dispose() } }
     }
@@ -3647,7 +3653,7 @@ $script:PaintChecks = {
             [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$row['N'], $script:DiagFonts['UiSemi'], $countRect, $script:Palette['Text2'], $right)
         }
     }
-    catch { }
+    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
     finally {
         foreach ($item in $fill, $zebra, $head, $pen, $path) { if ($item) { $item.Dispose() } }
     }
@@ -3665,7 +3671,7 @@ $script:PaintFlatButton = {
             [System.Windows.Forms.TextRenderer]::DrawText($pe.Graphics, $ctl.Text, $ctl.Font, $ctl.ClientRectangle, $script:Palette['Text3'], $flags)
         }
     }
-    catch { }
+    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
     finally {
         if ($brush) { $brush.Dispose() }
     }
@@ -3720,7 +3726,7 @@ $script:DrawFindingCell = {
             [System.Windows.Forms.TextRenderer]::DrawText($g, $de.SubItem.Text, $script:DiagFonts['Ui'], $textRect, $script:Palette[$colorKey], $flags)
         }
     }
-    catch { }
+    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
     finally {
         foreach ($item in $back, $pillBrush, $path) { if ($item) { $item.Dispose() } }
     }
@@ -4047,6 +4053,7 @@ function New-DiagWindow {
     $progressFill.Tag = @{ Back = 'Accent' }
     [void]$progressTrack.Controls.Add($progressFill)
     [void]$verdictCard.Controls.Add($progressTrack)
+    $progressTrack.BringToFront()
 
     # Overview: phase chips
     $phaseKeys = @('Profile', 'Join', 'Enrollment', 'DeviceSetup', 'UserSetup')
@@ -4275,9 +4282,19 @@ function Set-DiagTheme {
     Set-DiagTitleBar -Form $Ui.Form -Dark ([bool]$script:Palette['IsDark'])
 }
 
+# A drawing error would otherwise only show as an empty control, so the first one is written to the log.
+function Show-DiagPaintError {
+    param($Ui)
+    if (-not $script:PaintError -or $script:PaintErrorShown -or $Ui.Form.IsDisposed) { return }
+    $script:PaintErrorShown = $true
+    Add-DiagLog $Ui ('Drawing error: ' + $script:PaintError) -NoDoEvents
+    $Ui.Status.Text = 'Drawing error, see the Log tab'
+}
+
 function Set-DiagTab {
     param($Ui, [int]$Index)
     if ($Ui.Form.IsDisposed) { return }
+    Show-DiagPaintError -Ui $Ui
     for ($i = 0; $i -lt @($Ui.Pages).Count; $i++) { $Ui.Pages[$i].Visible = ($i -eq $Index) }
     $Ui.Tabs.Tag['Selected'] = $Index
     $Ui.Tabs.Invalidate()
@@ -4434,6 +4451,7 @@ function Update-DiagChecks {
 function Update-DiagOverview {
     param($Ui)
     if ($Ui.Form.IsDisposed) { return }
+    $Ui.Pages[0].AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
     $lang = $script:Lang
     $verdict = $null
     $stepList = @()
@@ -4620,10 +4638,13 @@ function Stop-DiagWorker {
     $worker = $Ui.Worker
     if ($null -eq $worker) { return }
     $Ui.Worker = $null
-    try {
-        if ([string]$worker.Ps.InvocationStateInfo.State -eq 'Running') { $worker.Ps.Stop() }
+    $running = $false
+    try { $running = ([string]$worker.Ps.InvocationStateInfo.State -eq 'Running') } catch { }
+    if ($running) {
+        # Asynchronous stop, and no Dispose: both would block until the current check returns.
+        try { [void]$worker.Ps.BeginStop($null, $null) } catch { }
+        return
     }
-    catch { }
     try { $worker.Ps.Dispose() } catch { }
 }
 
@@ -4704,6 +4725,7 @@ function Update-DiagWorker {
             Update-DiagDevice -Ui $Ui -Device $device
         }
         if ($changed) { Update-DiagRunView -Ui $Ui }
+        Show-DiagPaintError -Ui $Ui
         if ($sync['Done']) {
             Stop-DiagTimer -Ui $Ui
             if ($sync['Error']) { $Ui.WorkerError = [string]$sync['Error'] }
@@ -4774,6 +4796,7 @@ function Show-DiagResults {
     elseif ($UploadCheck) {
         Add-DiagLog $Ui ((Get-UiText 'LogUploadRejected') -f (Get-UiText $UploadCheck.Reason))
     }
+    Show-DiagPaintError -Ui $Ui
 }
 
 function Update-DiagStatus {
@@ -4991,12 +5014,14 @@ function Invoke-DiagSend {
 
 # Main
 
+# In worker mode an unhandled error ends the run and is reported to the window.
+# Otherwise the error is written and the script carries on with the next statement.
 trap {
     if ($WorkerState) {
         $WorkerState['Error'] = [string]$_.Exception.Message
         $WorkerState['Done'] = $true
+        break
     }
-    break
 }
 
 $ScriptVersion = '1.4.0'
@@ -5143,7 +5168,7 @@ if ($ui) {
         $runInThread = $false
         while (-not $ui.Form.IsDisposed -and -not $ui.WorkerFinished) {
             [System.Windows.Forms.Application]::DoEvents()
-            Start-Sleep -Milliseconds 25
+            Start-Sleep -Milliseconds 10
         }
         if (-not $ui.Form.IsDisposed) {
             if ($ui.WorkerResult) { $workerResult = $ui.WorkerResult }
@@ -5332,9 +5357,18 @@ if ($ui -and $ui.Form.IsDisposed) {
 elseif ($ui) {
     Show-DiagResults -Ui $ui -Report $report -Titles $titles -Findings $findings -Phases $phases -HtmlPath $htmlPath -JsonPath $jsonPath -TxtPath $txtPath -OutputPath $OutputPath -BaseName $baseName -UploadAddress $uploadAddress -UploadCheck $uploadCheck
 
-    while (-not $ui.Form.IsDisposed -and $ui.Form.Visible) {
+    # A real message loop gives immediate hover and click response. The polling loop is the fallback.
+    $loopRan = $false
+    if (-not $ui.Form.IsDisposed -and $ui.Form.Visible) {
+        try {
+            [System.Windows.Forms.Application]::Run($ui.Form)
+            $loopRan = $true
+        }
+        catch { }
+    }
+    while (-not $loopRan -and -not $ui.Form.IsDisposed -and $ui.Form.Visible) {
         [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 50
+        Start-Sleep -Milliseconds 15
     }
 }
 
