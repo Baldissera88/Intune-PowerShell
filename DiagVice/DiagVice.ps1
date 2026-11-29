@@ -1110,6 +1110,7 @@ function New-DiagWindow {
 
 function Set-DiagStep {
     param($Ui, [int]$Index, [string]$State)
+    if ($Ui.Form.IsDisposed) { return }
     $label = $Ui.StepLabels[$Index]
     $name = $Ui.StepNames[$Index]
     switch ($State) {
@@ -1134,6 +1135,7 @@ function Set-DiagStep {
 
 function Add-DiagLog {
     param($Ui, [string]$Text)
+    if ($Ui.Form.IsDisposed) { return }
     $Ui.Log.AppendText(('{0}  {1}' -f (Get-Date -Format 'HH:mm:ss'), $Text) + "`r`n")
     [System.Windows.Forms.Application]::DoEvents()
 }
@@ -1335,7 +1337,10 @@ catch {
     Write-Warning "Could not write reports to $OutputPath : $($_.Exception.Message)"
 }
 
-if ($ui) {
+if ($ui -and $ui.Form.IsDisposed) {
+    Write-Host 'The window was closed before the checks finished. The results are in the console and the report.'
+}
+elseif ($ui) {
     foreach ($finding in $findings) {
         $item = New-Object System.Windows.Forms.ListViewItem($finding.Severity)
         [void]$item.SubItems.Add($finding.Area)
