@@ -29,6 +29,9 @@
       three themes (Vice, Light, Dark; -Theme) and language and theme menus in the header.
       The checks run in a second runspace so the window stays responsive, and the endpoint test
       connects to all targets at the same time.
+1.3.1 Finds a failed Enrollment Status Page from the category state, lists earlier failed MDM
+      enrollment attempts, flags a stale ESP failure on a device that has since enrolled, and
+      reads IME logs that are in use so app names are resolved.
 1.3.0 Save the log package to a USB drive, or send it to Azure Blob Storage with a write-only SAS
       (-UploadUrl or DiagVice.config.json).
 1.2.0 The window is now the default; -Console gives console output only. Plain-language verdict
@@ -191,6 +194,8 @@ $script:FindingPriority = @{
     'Mdm.NoTasks'                    = 54
     'Mdm.MultipleEnrollments'        = 56
     'Mdm.SyncStale'                  = 58
+    'Mdm.AttemptsFailed'             = 51
+    'Esp.StaleFailure'               = 59
     'Esp.CategoryFailed'             = 60
     'Esp.ItemFailed'                 = 62
     'Esp.ItemInProgress'             = 66
@@ -372,6 +377,22 @@ $script:Text = @{
                     'In Intune, check that the device is registered in Autopilot and has a profile assigned.'
                     'Make sure the device has internet access, then restart it and try again.'
                     'If it still fails, send the report to second-line support.'
+                )
+            }
+            'Mdm.AttemptsFailed' = @{
+                Message = 'MDM enrollment failed {0} time(s) with {1}. Latest attempt: {2}.'
+                Steps   = @(
+                    'Check in Intune that the user has an Intune license and is in the MDM user scope.'
+                    'Check the enrollment restrictions, and look for an old device record with this serial number in Intune and Entra ID.'
+                    'Send the report to second-line support.'
+                )
+            }
+            'Esp.StaleFailure' = @{
+                Message = 'The Enrollment Status Page stopped on an earlier failure ({0}), but the device has since been enrolled in Intune.'
+                Steps   = @(
+                    'The Enrollment Status Page does not continue from this state. Reset the device and start Autopilot again.'
+                    'If the same error comes back on a clean attempt, check the Intune license, the enrollment restrictions and old device records for this serial number.'
+                    'Send the report to second-line support.'
                 )
             }
             'Esp.CategoryFailed' = @{
@@ -748,6 +769,22 @@ $script:Text = @{
                     'Hvis det stadig fejler, så send rapporten til 2nd level-support.'
                 )
             }
+            'Mdm.AttemptsFailed' = @{
+                Message = 'MDM-tilmeldingen fejlede {0} gang(e) med {1}. Seneste forsøg: {2}.'
+                Steps   = @(
+                    'Kontrollér i Intune, at brugeren har en Intune-licens og er omfattet af MDM-brugeromfanget.'
+                    'Kontrollér tilmeldingsbegrænsningerne, og se efter en gammel enhedspost med dette serienummer i Intune og Entra ID.'
+                    'Send rapporten til 2nd level-support.'
+                )
+            }
+            'Esp.StaleFailure' = @{
+                Message = 'Enrollment Status Page stoppede på en tidligere fejl ({0}), men enheden er siden blevet tilmeldt Intune.'
+                Steps   = @(
+                    'Enrollment Status Page fortsætter ikke fra denne tilstand. Nulstil enheden, og start Autopilot forfra.'
+                    'Kommer samme fejl igen ved et rent forsøg, så kontrollér Intune-licens, tilmeldingsbegrænsninger og gamle enhedsposter for dette serienummer.'
+                    'Send rapporten til 2nd level-support.'
+                )
+            }
             'Esp.CategoryFailed' = @{
                 Message = 'Enrollment Status Page-kategorien {0} fejlede.'
                 Steps   = @(
@@ -1120,6 +1157,22 @@ $script:Text = @{
                     'Prüfen Sie in Intune, ob das Gerät in Autopilot registriert ist und ein Profil zugewiesen hat.'
                     'Stellen Sie sicher, dass das Gerät Internetzugang hat, starten Sie es neu und versuchen Sie es erneut.'
                     'Besteht das Problem weiterhin, senden Sie den Bericht an den Second-Level-Support.'
+                )
+            }
+            'Mdm.AttemptsFailed' = @{
+                Message = 'Die MDM-Registrierung ist {0}-mal mit {1} fehlgeschlagen. Letzter Versuch: {2}.'
+                Steps   = @(
+                    'In Intune prüfen, ob der Benutzer eine Intune-Lizenz hat und im MDM-Benutzerbereich liegt.'
+                    'Die Registrierungsbeschränkungen prüfen und in Intune und Entra ID nach einem alten Geräteeintrag mit dieser Seriennummer suchen.'
+                    'Senden Sie den Bericht an den Second-Level-Support.'
+                )
+            }
+            'Esp.StaleFailure' = @{
+                Message = 'Die Enrollment Status Page ist bei einem früheren Fehler stehen geblieben ({0}), das Gerät wurde aber inzwischen bei Intune registriert.'
+                Steps   = @(
+                    'Die Enrollment Status Page läuft aus diesem Zustand nicht weiter. Das Gerät zurücksetzen und Autopilot neu starten.'
+                    'Tritt derselbe Fehler bei einem sauberen Versuch erneut auf, Intune-Lizenz, Registrierungsbeschränkungen und alte Geräteeinträge für diese Seriennummer prüfen.'
+                    'Senden Sie den Bericht an den Second-Level-Support.'
                 )
             }
             'Esp.CategoryFailed' = @{
@@ -1496,6 +1549,22 @@ $script:Text = @{
                     'Si le problème persiste, envoyez le rapport au support de niveau 2.'
                 )
             }
+            'Mdm.AttemptsFailed' = @{
+                Message = 'L''inscription MDM a échoué {0} fois avec {1}. Dernière tentative : {2}.'
+                Steps   = @(
+                    'Vérifiez dans Intune que l''utilisateur dispose d''une licence Intune et fait partie de l''étendue utilisateur MDM.'
+                    'Vérifiez les restrictions d''inscription et recherchez un ancien enregistrement d''appareil avec ce numéro de série dans Intune et Entra ID.'
+                    'Envoyez le rapport au support de niveau 2.'
+                )
+            }
+            'Esp.StaleFailure' = @{
+                Message = 'L''Enrollment Status Page s''est arrêtée sur un échec antérieur ({0}), mais l''appareil a depuis été inscrit dans Intune.'
+                Steps   = @(
+                    'L''Enrollment Status Page ne reprend pas à partir de cet état. Réinitialisez l''appareil et relancez Autopilot.'
+                    'Si la même erreur revient lors d''une nouvelle tentative propre, vérifiez la licence Intune, les restrictions d''inscription et les anciens enregistrements d''appareil pour ce numéro de série.'
+                    'Envoyez le rapport au support de niveau 2.'
+                )
+            }
             'Esp.CategoryFailed' = @{
                 Message = 'La catégorie {0} de l''Enrollment Status Page a échoué.'
                 Steps   = @(
@@ -1868,6 +1937,22 @@ $script:Text = @{
                     'In Intune verifica che il dispositivo sia registrato in Autopilot e che abbia un profilo assegnato.'
                     'Assicurati che il dispositivo abbia accesso a Internet, poi riavvialo e riprova.'
                     'Se il problema persiste, invia il rapporto al supporto di secondo livello.'
+                )
+            }
+            'Mdm.AttemptsFailed' = @{
+                Message = 'La registrazione MDM non è riuscita {0} volta/e con {1}. Ultimo tentativo: {2}.'
+                Steps   = @(
+                    'Verifica in Intune che l''utente abbia una licenza Intune e rientri nell''ambito utente MDM.'
+                    'Verifica le restrizioni di registrazione e cerca un vecchio record del dispositivo con questo numero di serie in Intune ed Entra ID.'
+                    'Invia il rapporto al supporto di secondo livello.'
+                )
+            }
+            'Esp.StaleFailure' = @{
+                Message = 'La Enrollment Status Page si è fermata su un errore precedente ({0}), ma il dispositivo è stato nel frattempo registrato in Intune.'
+                Steps   = @(
+                    'La Enrollment Status Page non riprende da questo stato. Reimposta il dispositivo e riavvia Autopilot.'
+                    'Se lo stesso errore si ripresenta in un tentativo pulito, verifica la licenza Intune, le restrizioni di registrazione e i vecchi record del dispositivo per questo numero di serie.'
+                    'Invia il rapporto al supporto di secondo livello.'
                 )
             }
             'Esp.CategoryFailed' = @{
@@ -2739,29 +2824,67 @@ function Get-AutopilotProfile {
 }
 
 function Get-EspCategoryStatus {
+    param([bool]$Enrolled)
     $values = Get-RegistryValues 'HKLM:\SOFTWARE\Microsoft\Provisioning\AutopilotSettings'
     $rows = @()
     foreach ($name in $values.Keys) {
         if ($name -notlike '*Category.Status') { continue }
+        $category = $name -replace '\.Status$', ''
         $state = ''
-        $succeeded = ''
+        $failedKey = ''
+        $failedText = ''
         try {
             $json = [string]$values[$name] | ConvertFrom-Json -ErrorAction Stop
-            $state = $json.categoryState
-            $succeeded = $json.categorySucceeded
+            $state = [string]$json.categoryState
+            foreach ($property in $json.PSObject.Properties) {
+                if (-not $failedKey -and $property.Value -and [string]$property.Value.subcategoryState -eq 'failed') {
+                    $failedKey = [string]$property.Name
+                    $failedText = [string]$property.Value.subcategoryStatusText
+                }
+            }
         }
         catch { }
         $rows += [pscustomobject]@{
-            Category  = $name -replace '\.Status$', ''
-            State     = $state
-            Succeeded = $succeeded
-            Raw       = Get-ShortText ([string]$values[$name]) 400
+            Category   = $category
+            State      = $state
+            Succeeded  = ($state -eq 'succeeded')
+            FailedStep = $failedText
+            Raw        = Get-ShortText ([string]$values[$name]) 400
         }
-        if ($succeeded -eq $false -and "$state" -match 'fail') {
-            Add-Finding -Id 'Esp.CategoryFailed' -Severity Error -Area 'ESP' -Values @(($name -replace '\.Status$', ''))
+        if ($state -eq 'failed') {
+            $detail = $category
+            if ($failedText) { $detail = '{0}: {1}' -f $category, $failedText }
+            Add-Finding -Id 'Esp.CategoryFailed' -Severity Error -Area 'ESP' -Values @($detail)
+            # The page keeps an old enrollment failure even when a later attempt enrolled the device.
+            if ($Enrolled -and $failedKey -like '*MdmEnrollment*') {
+                Add-Finding -Id 'Esp.StaleFailure' -Severity Error -Area 'ESP' -Values @($failedText)
+            }
         }
     }
     return $rows
+}
+
+# Every MDM enrollment attempt that failed leaves a key with the error code and the time.
+function Get-EnrollmentAttempts {
+    $rows = @()
+    $base = 'HKLM:\SOFTWARE\Microsoft\Provisioning\Diagnostics\Enrollment'
+    if (-not (Test-Path $base)) { return $rows }
+    foreach ($key in Get-ChildItem $base -ErrorAction SilentlyContinue) {
+        $code = $key.GetValue('Error', $null)
+        $failed = $false
+        $errorText = ''
+        if ($null -ne $code -and [int64]$code -ne 0) {
+            $failed = $true
+            $errorText = Resolve-ErrorCode $code
+        }
+        $rows += [pscustomobject]@{
+            Time   = [string]$key.GetValue('Time', '')
+            Failed = $failed
+            Error  = $errorText
+            Id     = $key.PSChildName
+        }
+    }
+    return @($rows | Sort-Object Time)
 }
 
 function Get-MdmEnrollment {
@@ -2788,7 +2911,7 @@ function Get-MdmEnrollment {
         $lastSyncText = [string]$lastSync
         if ($lastSync) {
             try {
-                $syncTime = [datetime]::ParseExact([string]$lastSync, 'yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
+                $syncTime = [datetime]::ParseExact([string]$lastSync, 'yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None)
                 $lastSyncText = $syncTime.ToString('yyyy-MM-dd HH:mm:ss')
                 if ($provider -eq 'MS DM Server' -and $syncTime -lt (Get-Date).AddDays(-2)) {
                     Add-Finding -Id 'Mdm.SyncStale' -Severity Warning -Area 'MDM' -Values @($lastSyncText)
@@ -2831,6 +2954,18 @@ function Get-MdmEnrollment {
     return $rows
 }
 
+# IME keeps its logs open for writing, so they must be opened with shared access.
+function Read-SharedText {
+    param([string]$Path)
+    $share = [System.IO.FileShare]'ReadWrite, Delete'
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+    try {
+        $reader = New-Object System.IO.StreamReader($stream)
+        return $reader.ReadToEnd()
+    }
+    finally { $stream.Dispose() }
+}
+
 function Get-ImeAppNames {
     $map = @{}
     $logDir = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs'
@@ -2838,7 +2973,7 @@ function Get-ImeAppNames {
     $pattern = '"Id":"(' + $script:GuidPattern + ')","Name":"((?:[^"\\]|\\.)*)"'
     foreach ($file in Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(AppWorkload|IntuneManagementExtension)' }) {
         try {
-            $text = [System.IO.File]::ReadAllText($file.FullName)
+            $text = Read-SharedText -Path $file.FullName
             foreach ($match in [regex]::Matches($text, $pattern)) {
                 $map[$match.Groups[1].Value.ToLower()] = $match.Groups[2].Value
             }
@@ -2849,7 +2984,7 @@ function Get-ImeAppNames {
 }
 
 function Get-EspTracking {
-    param([hashtable]$NameMap)
+    param([hashtable]$NameMap, [bool]$EspFailed)
     $rows = @()
     $base = 'HKLM:\SOFTWARE\Microsoft\Windows\Autopilot\EnrollmentStatusTracking'
     if (-not (Test-Path $base)) { return $rows }
@@ -2873,7 +3008,7 @@ function Get-EspTracking {
         if ([int]$state -eq 4) {
             Add-Finding -Id 'Esp.ItemFailed' -Severity Error -Area 'ESP' -Values @($name, $relative)
         }
-        elseif ([int]$state -eq 2) {
+        elseif ([int]$state -eq 2 -and -not $EspFailed) {
             Add-Finding -Id 'Esp.ItemInProgress' -Severity Warning -Area 'ESP' -Values @($name)
         }
     }
@@ -3035,7 +3170,7 @@ function Get-ImeLogErrors {
     $options = [System.Text.RegularExpressions.RegexOptions]::Singleline
     foreach ($file in Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue) {
         try {
-            $text = [System.IO.File]::ReadAllText($file.FullName)
+            $text = Read-SharedText -Path $file.FullName
             foreach ($match in [regex]::Matches($text, $pattern, $options)) {
                 if ($match.Groups[5].Value -ne '3') { continue }
                 $stamp = $match.Groups[3].Value + ' ' + ($match.Groups[2].Value -replace '\.\d+.*$', '')
@@ -5064,6 +5199,7 @@ $events = @()
 $errorCodes = @()
 $selfDeploying = $false
 $profileIsHybrid = $false
+$enrolledNow = $false
 
 # Each step is dot-sourced below so its variables land in script scope.
 # The step name shown to the user comes from the Ui table with the key 'Step' + Key.
@@ -5096,12 +5232,22 @@ $steps = @(
     @{ Key = 'Mdm'; Action = {
             $unmanaged = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO' -and -not $autopilot.Contains('CloudAssignedTenantId'))
             $report['MdmEnrollment'] = @(Get-MdmEnrollment -Unmanaged $unmanaged)
+            $enrolledNow = (@($report['MdmEnrollment'] | Where-Object { $_.ProviderID -eq 'MS DM Server' }).Count -gt 0)
+            $report['EnrollmentAttempts'] = @(Get-EnrollmentAttempts)
+            $failedAttempts = @($report['EnrollmentAttempts'] | Where-Object { $_.Failed })
+            if ($failedAttempts.Count -gt 0) {
+                $latestAttempt = $failedAttempts | Select-Object -Last 1
+                $attemptSeverity = 'Error'
+                if ($enrolledNow) { $attemptSeverity = 'Warning' }
+                Add-Finding -Id 'Mdm.AttemptsFailed' -Severity $attemptSeverity -Area 'MDM' -Values @($failedAttempts.Count, $latestAttempt.Error, $latestAttempt.Time)
+            }
         }
     }
     @{ Key = 'Esp'; Action = {
-            $report['EspCategories'] = @(Get-EspCategoryStatus)
+            $report['EspCategories'] = @(Get-EspCategoryStatus -Enrolled $enrolledNow)
+            $espFailed = (@($report['EspCategories'] | Where-Object { "$($_.State)" -eq 'failed' }).Count -gt 0)
             $appNames = Get-ImeAppNames
-            $report['EspTracking'] = @(Get-EspTracking -NameMap $appNames)
+            $report['EspTracking'] = @(Get-EspTracking -NameMap $appNames -EspFailed $espFailed)
             $report['EspExpectedItems'] = @(Get-EspExpectedItems)
         }
     }
@@ -5243,7 +5389,8 @@ if ($runInThread) {
     Write-Section 'Hybrid join' $report['Hybrid']
     Write-Section 'TPM' $report['Tpm']
     Write-Section 'MDM enrollment' $report['MdmEnrollment'] -AsList
-    Write-Section 'ESP categories' ($report['EspCategories'] | Select-Object Category, State, Succeeded)
+    Write-Section 'MDM enrollment attempts' ($report['EnrollmentAttempts'] | Select-Object Time, Error)
+    Write-Section 'ESP categories' ($report['EspCategories'] | Select-Object Category, State, FailedStep)
     Write-Section 'ESP tracked items' ($report['EspTracking'] | Select-Object Item, State)
     Write-Section 'Intune Management Extension' $report['Ime']
     Write-Section 'Win32 apps' ($report['Win32Apps'] | Select-Object Name, Context, Enforcement, ErrorCode)
@@ -5264,7 +5411,7 @@ if ($runInThread) {
 
     $titles = [ordered]@{
         Findings = 'Findings'; Device = 'Device'; AutopilotProfile = 'Autopilot profile'; JoinState = 'Join state (dsregcmd)'
-        Hybrid = 'Hybrid join'; Tpm = 'TPM'; MdmEnrollment = 'MDM enrollment'; EspCategories = 'ESP categories'
+        Hybrid = 'Hybrid join'; Tpm = 'TPM'; MdmEnrollment = 'MDM enrollment'; EnrollmentAttempts = 'MDM enrollment attempts'; EspCategories = 'ESP categories'
         EspTracking = 'ESP tracked items'; EspExpectedItems = 'ESP expected items'; Ime = 'Intune Management Extension'
         Win32Apps = 'Win32 apps'; MsiApps = 'MSI (LOB) apps'; Scripts = 'Platform scripts'; ImeLogErrors = 'IME log errors'
         Network = 'Network'; Endpoints = 'Endpoints'; Misc = 'Other'; EventErrorCodes = 'Error codes in events'; Events = 'Event timeline'
