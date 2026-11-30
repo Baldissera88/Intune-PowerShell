@@ -2709,9 +2709,7 @@ function Set-DiagScrollTheme {
         $handle = $Control.Handle
         try { [void][DiagViceNative.Theme162]::AllowDarkModeForWindow($handle, $true) }
         catch { }
-        # DarkMode_CFD for edit controls exists from Windows 10 1903 (build 18362).
         $class = 'DarkMode_Explorer'
-        if ($Control -is [System.Windows.Forms.TextBoxBase] -and [Environment]::OSVersion.Version.Build -ge 18362) { $class = 'DarkMode_CFD' }
         # The id list must be a real NULL. PowerShell turns $null into an empty string for a string parameter.
         [void][DiagViceNative.Theme162]::SetWindowTheme($handle, $class, [System.IntPtr]::Zero)
         # WM_THEMECHANGED
@@ -2904,7 +2902,8 @@ function New-DiagTextBox {
     $frame.Padding = New-Object System.Windows.Forms.Padding(1)
     $inner = New-DiagPanel -Parent $frame -Back $Back
     $inner.Dock = 'Fill'
-    $inner.Padding = New-Object System.Windows.Forms.Padding(6, 4, 4, 4)
+    # No padding on the right, so the scrollbar sits at the frame edge like the one of the findings list.
+    $inner.Padding = New-Object System.Windows.Forms.Padding(6, 4, 0, 4)
     if ($Rich) {
         $box = New-Object System.Windows.Forms.RichTextBox
         $box.DetectUrls = $false
