@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.7.0
+.VERSION 1.7.1
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,10 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.7.1 Explains a failed Intune Management Extension install (installer attempts, installer log summary) at the
+      Enrollment Status Page step "Preparing your device for mobile management". The log package gets the MSI logs
+      and the Code Integrity, AppLocker and MsiInstaller events, and blocked files are listed. A device that is no
+      longer registered in Autopilot is reported as having no profile, not as waiting for sign-in.
 1.7.0 One Send logs button opens a dialog with the destinations: network share (new, -SharePath or SharePath in
       DiagVice.config.json; Windows asks for a sign-in when the share refuses the current account), USB drive,
       support upload and keep on this PC. The three log buttons are gone.
@@ -182,12 +186,15 @@ $script:KnownErrors = @{
     '0x801c0003' = 'Entra join: user not allowed to join devices or device limit reached'
     '0x801c03ea' = 'Entra join: server refused the request. In self-deploying mode typically TPM attestation or TPM not 2.0'
     '0x801c03ed' = 'Entra join: device object missing or disabled in Entra ID, or MFA required for join'
-    '0x800705b4' = 'Timeout. In self-deploying/pre-provisioning typically TPM attestation; otherwise ESP timeout'
+    '0x800705b4' = 'Timeout. At ''Preparing your device for mobile management'' the setup page waits for the Intune Management Extension; in self-deploying and pre-provisioning it can also be TPM attestation'
+    '0x80070003' = 'The system cannot find the path specified'
+    '0x801901ad' = 'HTTP 429: the service asked the device to slow down; retried automatically'
     '0x80070774' = 'Hybrid join: domain controller not found, or ODJ blob problem (connector, OU permissions, assigned user)'
     '0x81036501' = 'ESP: MDM configuration could not be found or is ambiguous'
     '0x81036502' = 'ESP: a tracked app or policy did not complete in time'
     '0x87d1041c' = 'App not detected after a successful install. Check the detection rule'
     '0x80070643' = 'Fatal error during installation (MSI 1603)'
+    '0x00000643' = 'Fatal error during installation (MSI 1603)'
     '0x80072ee7' = 'Server name could not be resolved (DNS/proxy)'
     '0x80072efd' = 'Could not connect to server (firewall/proxy)'
     '0x80072ee2' = 'Network request timed out'
@@ -202,6 +209,9 @@ $script:KnownErrors = @{
 # Event log codes that point at a missing or dropped connection, and how often one must be seen before the verdict names it.
 $script:NetworkErrorCodes = @('0x80072ee7', '0x80072efd', '0x80072ee2', '0x80072f8f', '0xc000023c')
 $script:NetworkErrorMinCount = 10
+
+$script:ImeAgentName = 'Intune Management Extension'
+$script:ImeProductCode = '{6d5a67d6-ecdc-4073-86db-5ef1c67b4213}'
 
 $script:Lang = 'en'
 
@@ -224,9 +234,11 @@ $script:FindingPriority = @{
     'Join.DomainNotHybrid'           = 44
     'Hybrid.NoDc'                    = 46
     'Mdm.AttemptsFailed'             = 49
+    'Mdm.AttemptsThrottled'          = 49
     'Mdm.NotEnrolled'                = 50
     'Mdm.CertInvalid'                = 52
     'Mdm.NoTasks'                    = 54
+    'Ime.InstallFailed'              = 55
     'Mdm.MultipleEnrollments'        = 56
     'Mdm.SyncStale'                  = 58
     'Esp.StaleFailure'               = 59
@@ -238,12 +250,14 @@ $script:FindingPriority = @{
     'Apps.MsiFailed'                 = 72
     'Scripts.PlatformFailed'         = 80
     'Ime.ServiceNotRunning'          = 84
+    'Security.FilesBlocked'          = 85
     'Device.LowDisk'                 = 90
     'Script.CheckFailed'             = 91
     'Script.NotElevated'             = 93
     'Events.KnownCode'               = 95
     'Ime.NotInstalled'               = 96
     'Mdm.Unmanaged'                  = 97
+    'Autopilot.NotAssigned'          = 97
     'Mdm.WaitingForSignIn'           = 96
     'Device.PendingReboot'           = 98
     'Network.TpmEndpointUnreachable' = 99
@@ -259,6 +273,7 @@ $script:Text = @{
             VerdictGreen = 'No problems found'
             VerdictGreenText = 'No errors or warnings were found. If the device still does not work as expected, send the report to second-line support.'
             VerdictUnmanaged = 'This device is not managed'
+            VerdictNotAssigned = 'No Autopilot profile'
             VerdictWaiting = 'Waiting for sign-in'
             VerdictSetupFailed = 'Setup failed'
             VerdictSetupRunning = 'Setup is running'
@@ -290,6 +305,16 @@ $script:Text = @{
             VerdictRetrySend = 'Send the report to second-line support if it fails twice.'
             VerdictNetwork = 'The event logs show {0} network errors (most often {1}), so the connection may have dropped during setup.'
             VerdictScript = 'A platform script also failed (id {0}, exit code {1}).'
+            VerdictImeFailed = 'The setup page waited for the Intune Management Extension, which could not be installed: its installer failed {0} time(s) with {1}.'
+            VerdictImeFailedDownload = 'The setup page waited for the Intune Management Extension, which could not be downloaded or installed ({0}, {1}).'
+            VerdictImeSlow = 'The setup page waited for the Intune Management Extension, which was not installed in time.'
+            VerdictFilesBlocked = 'Windows blocked {0} file(s) during that time (Code Integrity/AppLocker); see All details.'
+            ImeFailedAttempts = 'The Intune Management Extension could not be installed. Its installer failed {0} time(s) with {1}.'
+            ImeFailedDownload = 'The Intune Management Extension could not be downloaded or installed ({0}, {1}).'
+            NotAssignedChecked = ' Last check with the Autopilot service: {0}.'
+            NotAssignedLeftovers = ' Values from an earlier registration are still stored on the device and are ignored.'
+            ProfileNone = 'None assigned'
+            ProfileChecked = '{0} (checked {1})'
             ValueUnknown = 'unknown'
             FactsApps = '{0}: {1} installed, {2} installing, {3} waiting, {4} failed'
             DoNow = 'Do this now'
@@ -485,6 +510,19 @@ $script:Text = @{
                     'Send the report to second-line support.'
                 )
             }
+            'Mdm.AttemptsThrottled' = @{
+                Message = 'MDM enrollment was throttled {0} time(s) (HTTP 429, latest attempt: {1}). The service asked the device to slow down and the enrollment retried by itself. No action is needed.'
+                Steps   = @(
+                    'Nothing to do. The device is enrolled.'
+                )
+            }
+            'Autopilot.NotAssigned' = @{
+                Message = 'No Autopilot profile is assigned to this device. Windows shows its standard sign-in page.{0}{1}'
+                Steps   = @(
+                    'If the device should use Autopilot: check in Intune that it is registered and that a deployment profile is assigned, then restart the device so it fetches the profile.'
+                    'If it should not: continue. Signing in with a work account on this page joins the device without Autopilot.'
+                )
+            }
             'Esp.StaleFailure' = @{
                 Message = 'The Enrollment Status Page stopped on an earlier failure: {0}. The device has since been enrolled in Intune.'
                 Steps   = @(
@@ -594,6 +632,21 @@ $script:Text = @{
                     'Open "All details" and look at the platform scripts for the result details.'
                     'A failed script is not retried more than three times, so it will not fix itself.'
                     'Send the report to second-line support.'
+                )
+            }
+            'Ime.InstallFailed' = @{
+                Message = '{4}'
+                Steps   = @(
+                    'Restart the device and press Try again on the setup screen, if it is shown.'
+                    'If it fails again, send the logs to second-line support with Send logs. The package contains the installer log.'
+                    'Second line: look for ''Return value 3'' in the installer log and for blocked files in the Code Integrity and AppLocker events (All details).'
+                )
+            }
+            'Security.FilesBlocked' = @{
+                Message = 'Windows blocked {0} file(s) (Code Integrity or AppLocker). Newest: {1}'
+                Steps   = @(
+                    'Second line: open All details and look at the table Blocked files (Code Integrity and AppLocker).'
+                    'Check the App Control for Business / AppLocker policy for the blocked file, and allow it if it should run.'
                 )
             }
             'Ime.ServiceNotRunning' = @{
@@ -1034,6 +1087,18 @@ function Get-ScriptEvidence {
     return ((Get-UiText 'VerdictScript' $Language) -f $failed.Script, $exitCode)
 }
 
+# The sentence about the Intune Management Extension that did not install, built from the values of Ime.InstallFailed.
+function Get-ImeEvidence {
+    param($Finding, $Report, [string]$Language = $script:Lang)
+    $ime = Get-ReportPart $Report 'Ime'
+    if ($null -ne $ime -and $ime.Contains('Service') -and [string]$ime['Service'] -eq 'Running') {
+        return (Get-UiText 'VerdictImeSlow' $Language)
+    }
+    $values = @($Finding.Values)
+    if ([int]$values[0] -gt 0) { return ((Get-UiText 'VerdictImeFailed' $Language) -f $values[0], $values[1]) }
+    return ((Get-UiText 'VerdictImeFailedDownload' $Language) -f $values[2], $values[3])
+}
+
 # The verdict for a failed Enrollment Status Page. Says which parts failed, what the tracked apps were doing,
 # and adds the network errors in the event logs and a failed platform script when there are any.
 function Get-FailedSetupVerdict {
@@ -1068,10 +1133,21 @@ function Get-FailedSetupVerdict {
         if (-not $reason) { $reason = Get-StateWord 'failed' $Language }
         $message = ((Get-UiText 'VerdictAt' $Language) -f $Group.Name, $reason) + '.'
     }
-    if ($meaning) { $message = $message + ' ' + $meaning.TrimEnd('.') + '.' }
+
+    # The page waits for the agent at the provider step and for the Sidecar policy provider.
+    $imeFinding = $ErrorFindings | Where-Object { $_.Id -eq 'Ime.InstallFailed' } | Select-Object -First 1
+    $imeText = ''
+    if ($imeFinding) {
+        $providerFailed = (@($failedSteps | Where-Object { ([string]$_.Key) -like '*EspProviderInstallationSubcategory' }).Count -gt 0)
+        $sidecar = @(Get-ReportPart $Report 'EspTracking') | Where-Object { $null -ne $_ -and ([string]$_.Path) -like '*\PolicyProviders\Sidecar' } | Select-Object -First 1
+        $sidecarOpen = ($null -ne $sidecar -and ([string]$sidecar.State).Split(' ')[0] -ne 'Completed')
+        if ($providerFailed -or $sidecarOpen) { $imeText = Get-ImeEvidence -Finding $imeFinding -Report $Report -Language $Language }
+    }
+    if ($meaning -and -not $imeText) { $message = $message + ' ' + $meaning.TrimEnd('.') + '.' }
 
     $source = $null
-    if ($failedStep -and ([string]$failedStep.Key) -like '*MdmEnrollmentSubcategory') {
+    if ($imeText) { $source = $imeFinding }
+    elseif ($failedStep -and ([string]$failedStep.Key) -like '*MdmEnrollmentSubcategory') {
         $source = $ErrorFindings | Where-Object { $_.Id -eq 'Mdm.AttemptsFailed' } | Select-Object -First 1
     }
     if (-not $source) { $source = $ErrorFindings | Where-Object { $_.Id -eq 'Esp.StaleFailure' } | Select-Object -First 1 }
@@ -1091,8 +1167,16 @@ function Get-FailedSetupVerdict {
         $network = Get-NetworkEvidence -EventCodes (Get-ReportPart $Report 'EventErrorCodes') -Language $Language
         $scriptText = Get-ScriptEvidence -Scripts (Get-ReportPart $Report 'Scripts') -Language $Language
     }
-    $apps = Get-TrackedApps -Tracking (Get-ReportPart $Report 'EspTracking') -Phase ([string]$Group.Name)
-    $evidence = Get-AppEvidence -Apps $apps -NetworkSeen ([bool]$network) -Language $Language
+    $evidence = $null
+    if ($imeText) {
+        $sentences.Add($imeText)
+        $blockedCount = @((Get-ReportPart $Report 'BlockedFiles') | Where-Object { $null -ne $_ -and $_.Kind -eq 'Blocked' }).Count
+        if ($recent -and $blockedCount -gt 0) { $sentences.Add(((Get-UiText 'VerdictFilesBlocked' $Language) -f $blockedCount)) }
+    }
+    else {
+        $apps = Get-TrackedApps -Tracking (Get-ReportPart $Report 'EspTracking') -Phase ([string]$Group.Name)
+        $evidence = Get-AppEvidence -Apps $apps -NetworkSeen ([bool]$network) -Language $Language
+    }
     if ($evidence) {
         $sentences.Add($evidence.Text)
         $steps = $evidence.Steps
@@ -1121,12 +1205,14 @@ function Get-Verdict {
     $errors = @($errors | Where-Object { $notYet -notcontains $_.Id })
     $profileName = Get-DeploymentValue (Get-ReportPart $Report 'Deployment') 'Autopilot profile'
     $profileText = ''
-    if ($profileName) { $profileText = (Get-UiText 'VerdictProfile' $Language) -f $profileName }
+    if ($profileName -and $profileName -notlike ((Get-UiText 'ProfileNone' $Language) + '*')) { $profileText = (Get-UiText 'VerdictProfile' $Language) -f $profileName }
 
-    $unmanaged = $list | Where-Object { $_.Id -eq 'Mdm.Unmanaged' } | Select-Object -First 1
+    $unmanaged = $list | Where-Object { $_.Id -eq 'Mdm.Unmanaged' -or $_.Id -eq 'Autopilot.NotAssigned' } | Select-Object -First 1
     if ($unmanaged -and $errors.Count -eq 0) {
         $text = Get-FindingText -Finding $unmanaged -Language $Language
-        return New-VerdictObject -Tone 'neutral' -FindingId $unmanaged.Id -Headline (Get-UiText 'VerdictUnmanaged' $Language) -Message $text.Message -Steps $text.Steps
+        $headlineKey = 'VerdictUnmanaged'
+        if ($unmanaged.Id -eq 'Autopilot.NotAssigned') { $headlineKey = 'VerdictNotAssigned' }
+        return New-VerdictObject -Tone 'neutral' -FindingId $unmanaged.Id -Headline (Get-UiText $headlineKey $Language) -Message $text.Message -Steps $text.Steps
     }
 
     $failedGroup = $groups | Where-Object { $_.State -eq 'failed' } | Select-Object -First 1
@@ -1519,6 +1605,27 @@ function Get-JoinState {
     return $info
 }
 
+# True when the Autopilot profile data names a tenant. Leftover values from an earlier registration do not count: with a
+# policy cache only its tenant values are used, else the registry values. Empty text, "null" and the zero GUID are empty.
+function Test-AutopilotAssigned {
+    param($Autopilot)
+    if ($null -eq $Autopilot) { return $false }
+    $prefix = ''
+    foreach ($key in @($Autopilot.Keys)) {
+        if (([string]$key).StartsWith('Cache.') -and [string]$key -ne 'Cache.Error') {
+            $prefix = 'Cache.'
+            break
+        }
+    }
+    foreach ($name in 'CloudAssignedTenantId', 'CloudAssignedTenantDomain') {
+        $key = $prefix + $name
+        if (-not $Autopilot.Contains($key)) { continue }
+        $text = ([string]$Autopilot[$key]).Trim()
+        if ($text -and $text -ne 'null' -and $text -notmatch '^\{?0{8}-(?:0{4}-){3}0{12}\}?$') { return $true }
+    }
+    return $false
+}
+
 function Get-AutopilotProfile {
     $values = Get-RegistryValues 'HKLM:\SOFTWARE\Microsoft\Provisioning\Diagnostics\AutoPilot'
     $info = [ordered]@{}
@@ -1556,7 +1663,7 @@ function Get-AutopilotProfile {
         catch { $info['Cache.Error'] = 'PolicyJsonCache could not be parsed' }
     }
 
-    if (-not $values.Contains('CloudAssignedTenantId') -and -not $cache) {
+    if (-not (Test-AutopilotAssigned $info)) {
         Add-Finding -Id 'Autopilot.NoProfile' -Severity Warning -Area 'Autopilot'
     }
     if ($values.Contains('IsAutoPilotDisabled') -and [int]$values['IsAutoPilotDisabled'] -eq 1) {
@@ -1775,45 +1882,54 @@ function Get-DeploymentFacts {
     $join = $Report['JoinState']
     $device = $Report['Device']
 
-    Add-FactRow $facts 'Autopilot profile' (Get-ProfileValue $ap 'DeploymentProfileName')
+    $entraId = ''
+    if (Test-AutopilotAssigned $ap) {
+        Add-FactRow $facts 'Autopilot profile' (Get-ProfileValue $ap 'DeploymentProfileName')
 
-    $mode = Get-ProfileValue $ap 'AutopilotMode'
-    $modeText = ''
-    if ($mode) {
-        switch ($mode) {
-            '0' { $modeText = 'User-driven' }
-            '1' { $modeText = 'Self-deploying' }
-            '2' { $modeText = 'Pre-provisioning' }
-            default { $modeText = $mode }
+        $mode = Get-ProfileValue $ap 'AutopilotMode'
+        $modeText = ''
+        if ($mode) {
+            switch ($mode) {
+                '0' { $modeText = 'User-driven' }
+                '1' { $modeText = 'Self-deploying' }
+                '2' { $modeText = 'Pre-provisioning' }
+                default { $modeText = $mode }
+            }
         }
-    }
-    elseif ($null -ne $ap -and $ap.Contains('Derived.SelfDeploying')) {
-        $modeText = 'User-driven'
-        if ([bool]$ap['Derived.SelfDeploying']) { $modeText = 'Self-deploying' }
-    }
-    Add-FactRow $facts 'Mode' $modeText
+        elseif ($null -ne $ap -and $ap.Contains('Derived.SelfDeploying')) {
+            $modeText = 'User-driven'
+            if ([bool]$ap['Derived.SelfDeploying']) { $modeText = 'Self-deploying' }
+        }
+        Add-FactRow $facts 'Mode' $modeText
 
-    $joinText = ''
-    if ($null -ne $ap -and $ap.Contains('Derived.JoinType')) { $joinText = [string]$ap['Derived.JoinType'] }
+        $joinText = ''
+        if ($null -ne $ap -and $ap.Contains('Derived.JoinType')) { $joinText = [string]$ap['Derived.JoinType'] }
+        else {
+            switch (Get-ProfileValue $ap 'CloudAssignedDomainJoinMethod') {
+                '0' { $joinText = 'Entra join' }
+                '1' { $joinText = 'Hybrid Entra join' }
+            }
+        }
+        Add-FactRow $facts 'Join type' $joinText
+
+        $tenant = Get-ProfileValue $ap 'CloudAssignedTenantDomain'
+        $tenantId = Get-ProfileValue $ap 'CloudAssignedTenantId'
+        if ($tenant -and $tenantId) { $tenant = '{0} ({1})' -f $tenant, $tenantId }
+        elseif ($tenantId) { $tenant = $tenantId }
+        Add-FactRow $facts 'Tenant' $tenant
+
+        Add-FactRow $facts 'Device name template' (Get-ProfileValue $ap 'CloudAssignedDeviceName')
+        Add-FactRow $facts 'Profile downloaded' (Get-ProfileValue $ap 'PolicyDownloadDate')
+        Add-FactRow $facts 'Autopilot device ID' (Get-ProfileValue $ap 'ZtdRegistrationId')
+        $entraId = Get-ProfileValue $ap 'AadDeviceId'
+    }
     else {
-        switch (Get-ProfileValue $ap 'CloudAssignedDomainJoinMethod') {
-            '0' { $joinText = 'Entra join' }
-            '1' { $joinText = 'Hybrid Entra join' }
-        }
+        # Values that are still stored belong to an earlier registration and are not shown.
+        $none = Get-UiText 'ProfileNone'
+        $stamp = Get-ProfileValue $ap 'PolicyDownloadDate'
+        if ($stamp) { $none = (Get-UiText 'ProfileChecked') -f $none, $stamp }
+        Add-FactRow $facts 'Autopilot profile' $none
     }
-    Add-FactRow $facts 'Join type' $joinText
-
-    $tenant = Get-ProfileValue $ap 'CloudAssignedTenantDomain'
-    $tenantId = Get-ProfileValue $ap 'CloudAssignedTenantId'
-    if ($tenant -and $tenantId) { $tenant = '{0} ({1})' -f $tenant, $tenantId }
-    elseif ($tenantId) { $tenant = $tenantId }
-    Add-FactRow $facts 'Tenant' $tenant
-
-    Add-FactRow $facts 'Device name template' (Get-ProfileValue $ap 'CloudAssignedDeviceName')
-    Add-FactRow $facts 'Profile downloaded' (Get-ProfileValue $ap 'PolicyDownloadDate')
-    Add-FactRow $facts 'Autopilot device ID' (Get-ProfileValue $ap 'ZtdRegistrationId')
-
-    $entraId = Get-ProfileValue $ap 'AadDeviceId'
     if (-not $entraId -and $null -ne $join -and $join['AzureAdJoined'] -eq 'YES') { $entraId = [string]$join['DeviceId'] }
     Add-FactRow $facts 'Entra device ID' $entraId
 
@@ -1833,6 +1949,13 @@ function Get-DeploymentFacts {
         $appNames = ($apps.Names | Select-Object -First 5) -join ', '
         if ($apps.Names.Count -gt 5) { $appNames = '{0} +{1} more' -f $appNames, ($apps.Names.Count - 5) }
         Add-FactRow $facts 'Apps tracked by ESP' ('{0}. {1}' -f $appText, $appNames)
+    }
+
+    $ime = $Report['Ime']
+    if ($null -ne $ime -and $ime.Contains('Service')) {
+        $imeText = [string]$ime['Service']
+        if ($ime.Contains('Version') -and $ime['Version']) { $imeText = '{0}, version {1}' -f $imeText, $ime['Version'] }
+        Add-FactRow $facts 'Intune Management Extension' $imeText
     }
 
     $osName = (Get-DeviceValue $device 'OS') -replace '^Microsoft ', ''
@@ -1903,7 +2026,7 @@ function Get-EnrollmentAttempts {
 }
 
 function Get-MdmEnrollment {
-    param([bool]$Unmanaged, [bool]$NotJoined)
+    param([bool]$NotJoined, [bool]$NotAssigned, $Autopilot, [bool]$InOobe)
     $rows = @()
     $base = 'HKLM:\SOFTWARE\Microsoft\Enrollments'
     $keys = @()
@@ -1959,8 +2082,18 @@ function Get-MdmEnrollment {
         }
     }
     $intune = @($rows | Where-Object { $_.ProviderID -eq 'MS DM Server' })
-    if ($intune.Count -eq 0 -and $Unmanaged) {
-        Add-Finding -Id 'Mdm.Unmanaged' -Severity Info -Area 'MDM'
+    if ($intune.Count -eq 0 -and $NotAssigned) {
+        # A device in OOBE, or with Autopilot values left over, gets the Autopilot verdict; a plain PC is simply not managed.
+        $leftovers = (@($Autopilot.Keys | Where-Object { $_ -ne 'Cache.Error' }).Count -gt 0)
+        if ($InOobe -or $leftovers) {
+            $checked = ''
+            $stamp = Get-ProfileValue $Autopilot 'PolicyDownloadDate'
+            if ($stamp) { $checked = (Get-UiText 'NotAssignedChecked') -f $stamp }
+            $older = ''
+            if ($leftovers) { $older = Get-UiText 'NotAssignedLeftovers' }
+            Add-Finding -Id 'Autopilot.NotAssigned' -Severity Info -Area 'Autopilot' -Values @($checked, $older)
+        }
+        else { Add-Finding -Id 'Mdm.Unmanaged' -Severity Info -Area 'MDM' }
     }
     elseif ($intune.Count -eq 0 -and $NotJoined) {
         Add-Finding -Id 'Mdm.WaitingForSignIn' -Severity Info -Area 'MDM'
@@ -1975,15 +2108,51 @@ function Get-MdmEnrollment {
 }
 
 # IME keeps its logs open for writing, so they must be opened with shared access.
+# With $TailBytes only the end of the file is read, as UTF-16 when the file has a BOM or many NUL bytes, else as UTF-8.
 function Read-SharedText {
-    param([string]$Path)
+    param([string]$Path, [int]$TailBytes = 0)
     $share = [System.IO.FileShare]'ReadWrite, Delete'
     $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
     try {
-        $reader = New-Object System.IO.StreamReader($stream)
-        return $reader.ReadToEnd()
+        if ($TailBytes -le 0) {
+            $reader = New-Object System.IO.StreamReader($stream)
+            return $reader.ReadToEnd()
+        }
+        $head = New-Object byte[] 2
+        $headCount = $stream.Read($head, 0, 2)
+        $offset = [long][math]::Max(0, $stream.Length - $TailBytes)
+        if ($offset % 2 -eq 1) { $offset++ }
+        [void]$stream.Seek($offset, [System.IO.SeekOrigin]::Begin)
+        $buffer = New-Object byte[] ([int][math]::Max(0, $stream.Length - $offset))
+        $total = 0
+        while ($total -lt $buffer.Length) {
+            $got = $stream.Read($buffer, $total, $buffer.Length - $total)
+            if ($got -le 0) { break }
+            $total += $got
+        }
+        $unicode = ($headCount -eq 2 -and $head[0] -eq 0xFF -and $head[1] -eq 0xFE)
+        if (-not $unicode) {
+            $sample = [math]::Min($total, 4000)
+            $nul = 0
+            for ($i = 0; $i -lt $sample; $i++) { if ($buffer[$i] -eq 0) { $nul++ } }
+            $unicode = ($sample -gt 0 -and $nul -gt ($sample / 10))
+        }
+        if ($unicode) { return [System.Text.Encoding]::Unicode.GetString($buffer, 0, ($total - ($total % 2))) }
+        return [System.Text.Encoding]::UTF8.GetString($buffer, 0, $total)
     }
     finally { $stream.Dispose() }
+}
+
+# The path as the 64-bit file system shows it when the script runs as a 32-bit process on 64-bit Windows.
+function Get-NativePath {
+    param([string]$Path)
+    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+        $system = Join-Path $env:windir 'System32'
+        if ($Path.StartsWith($system + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return ((Join-Path $env:windir 'Sysnative') + $Path.Substring($system.Length))
+        }
+    }
+    return $Path
 }
 
 function Get-ImeAppNames {
@@ -2088,21 +2257,179 @@ function Get-MsiAppState {
                 if (-not $display) { $display = Get-RegValue (Join-Path $root $product.PSChildName) 'DisplayName' }
             }
             $statusText = if ($null -ne $status -and $statusNames.ContainsKey([int]$status)) { $statusNames[[int]$status] } else { 'Unknown' }
+            $url = [string]$product.GetValue('CurrentDownloadUrl', '')
+            $isAgent = ($url -like '*IntuneWindowsAgent.msi*' -or $product.PSChildName -eq $script:ImeProductCode)
+            $name = $display
+            if ($isAgent) { $name = $script:ImeAgentName }
+            $lastErrorText = Resolve-ErrorCode $lastError
             $rows += [pscustomobject]@{
                 ProductCode = $product.PSChildName
-                Name        = $display
+                Name        = $name
+                IsAgent     = $isAgent
                 Context     = $context.PSChildName
                 Status      = '{0} ({1})' -f $statusText, $status
-                LastError   = Resolve-ErrorCode $lastError
-                DownloadUrl = Get-ShortText ([string]$product.GetValue('CurrentDownloadUrl', '')) 100
+                LastError   = $lastErrorText
+                DownloadUrl = Get-ShortText $url 100
             }
-            if ($status -in 30, 60) {
-                $appLabel = if ($display) { $display } else { $product.PSChildName }
-                Add-Finding -Id 'Apps.MsiFailed' -Severity Error -Area 'Apps' -Values @($product.PSChildName, $appLabel, $statusText, (Resolve-ErrorCode $lastError))
+            # A failed agent install is reported once, as Ime.InstallFailed.
+            if (-not $isAgent -and $status -in 30, 60) {
+                $appLabel = if ($name) { $name } else { $product.PSChildName }
+                $statusDetail = '{0} ({1})' -f $statusText, $status
+                if ($null -ne $lastError -and [int64]$lastError -ne 0) { $statusDetail = '{0}, {1}' -f $statusDetail, $lastErrorText }
+                Add-Finding -Id 'Apps.MsiFailed' -Severity Error -Area 'Apps' -Values @($product.PSChildName, $appLabel, $statusDetail, $lastErrorText)
             }
         }
     }
     return $rows
+}
+
+# Failed MSI installs (event 1924) from the DeviceManagement log. The event data is read first, the message text is the fallback.
+function Get-MsiInstallAttempts {
+    param([datetime]$Since, [int]$Max, $MsiApps)
+    $rows = New-Object System.Collections.Generic.List[object]
+    try {
+        $names = @{ $script:ImeProductCode = $script:ImeAgentName }
+        foreach ($app in @($MsiApps)) {
+            if ($null -ne $app -and $app.Name) { $names[([string]$app.ProductCode).ToLower()] = [string]$app.Name }
+        }
+        $filter = @{ LogName = 'Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin'; Id = 1924; StartTime = $Since }
+        foreach ($entry in @(Get-WinEvent -FilterHashtable $filter -MaxEvents $Max -ErrorAction Stop)) {
+            try {
+                $values = New-Object System.Collections.Generic.List[string]
+                foreach ($property in @($entry.Properties)) {
+                    $value = $property.Value
+                    if ($value -is [int] -or $value -is [uint32]) { $values.Add(('0x{0:x8}' -f $value)) }
+                    else { $values.Add([string]$value) }
+                }
+                $message = [string]$entry.Message
+                $log = @($values | Where-Object { $_ -like '*.log' }) | Select-Object -First 1
+                if (-not $log -and $message -match '[A-Za-z]:\\[^\r\n"]*?\.log') { $log = $matches[0] }
+                $guidText = $null
+                $guidPattern = '^\{?(' + $script:GuidPattern + ')\}?$'
+                foreach ($value in $values) {
+                    if ($null -eq $guidText -and $value.Trim() -match $guidPattern) { $guidText = $matches[1] }
+                }
+                if ($null -eq $guidText -and $message -match "($($script:GuidPattern))") { $guidText = $matches[1] }
+                $code = ''
+                if ($guidText) { $code = '{' + $guidText.ToLower() + '}' }
+                $hex = @($values | Where-Object { $_ -match '^0x[0-9a-fA-F]{1,8}$' }) | Select-Object -Last 1
+                if (-not $hex) { $hex = @([regex]::Matches($message, '0x[0-9a-fA-F]{1,8}') | ForEach-Object { $_.Value }) | Select-Object -Last 1 }
+                $exitText = ''
+                if ($hex) {
+                    $number = [Convert]::ToUInt32(([string]$hex).Substring(2), 16)
+                    $exitText = '0x{0:x8} ({1})' -f $number, ($number -band 0xFFFF)
+                }
+                $name = $code
+                if ($code -and $names.ContainsKey($code)) { $name = $names[$code] }
+                $rows.Add([pscustomobject]@{
+                        Time        = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+                        Name        = $name
+                        ProductCode = $code
+                        ExitCode    = $exitText
+                        Log         = [string]$log
+                    })
+            }
+            catch { }
+        }
+    }
+    catch { }
+    return @($rows | Sort-Object Time)
+}
+
+# The failing part of the agent's MSI log: the first "Return value 3" with the action and error lines before it.
+# Reads the log named by the newest failed attempt, else the newest log in the mdm folder named after the agent.
+function Get-InstallerLogSummary {
+    param($MsiApps, $Attempts)
+    $path = ''
+    try {
+        $latest = @($Attempts | Where-Object { $null -ne $_ -and $_.Name -eq $script:ImeAgentName -and $_.Log }) | Select-Object -Last 1
+        if ($latest) { $path = [string]$latest.Log }
+        else {
+            $code = $script:ImeProductCode
+            $agent = @($MsiApps | Where-Object { $null -ne $_ -and $_.IsAgent }) | Select-Object -First 1
+            if ($agent) { $code = [string]$agent.ProductCode }
+            $folder = Get-NativePath (Join-Path $env:windir 'System32\config\systemprofile\AppData\Local\mdm')
+            $bare = $code.Trim('{', '}')
+            $file = @(Get-ChildItem -LiteralPath $folder -Filter '*.log' -File -ErrorAction Stop | Where-Object { $_.Name -like "*$bare*" } | Sort-Object LastWriteTime) | Select-Object -Last 1
+            if ($file) { $path = $file.FullName }
+        }
+        if (-not $path) { return @() }
+        $lines = @((Read-SharedText -Path (Get-NativePath $path) -TailBytes 2097152) -split '\r?\n')
+        $index = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -like '*Return value 3*') {
+                $index = $i
+                break
+            }
+        }
+        if ($index -lt 0) { return @() }
+        $context = New-Object System.Collections.Generic.List[string]
+        for ($i = $index - 1; $i -ge 0 -and $context.Count -lt 12; $i--) {
+            if ($lines[$i] -match '^\s*(Action start|Action ended)|Error|CustomAction') { $context.Insert(0, $lines[$i]) }
+        }
+        $context.Add($lines[$index])
+        return @($context | ForEach-Object { [pscustomobject]@{ Line = Get-ShortText $_ 300 } })
+    }
+    catch {
+        if ($path) { return @([pscustomobject]@{ Line = 'The installer log could not be read: ' + $path }) }
+        return @()
+    }
+}
+
+# Ime.InstallFailed: the agent MSI is not completed and shows a failure, or the agent is missing although its installer ran.
+function Add-ImeInstallFinding {
+    param($Ime, $MsiApps, $Attempts)
+    $agent = @($MsiApps | Where-Object { $null -ne $_ -and $_.IsAgent }) | Select-Object -First 1
+    $tries = @($Attempts | Where-Object { $null -ne $_ -and $_.Name -eq $script:ImeAgentName })
+    $statusText = ''
+    $errorText = ''
+    $failed = $false
+    if ($agent) {
+        $statusText = [string]$agent.Status
+        $errorText = [string]$agent.LastError
+        $statusNumber = -1
+        if ($statusText -match '\((\d+)\)\s*$') { $statusNumber = [int]$matches[1] }
+        $hasError = ($errorText -ne '' -and $errorText -ne '0')
+        $failed = ($statusNumber -ne 70 -and (($statusNumber -in 30, 60) -or $hasError -or $tries.Count -gt 0))
+    }
+    $missing = ($null -ne $Ime -and $Ime.Contains('Service') -and [string]$Ime['Service'] -eq 'Not installed')
+    $ran = ($null -ne $agent -or $tries.Count -gt 0)
+    if (-not $failed -and -not ($missing -and $ran)) { return }
+    $lastExit = ''
+    if ($tries.Count -gt 0) { $lastExit = [string]($tries | Select-Object -Last 1).ExitCode }
+    if (-not $lastExit) { $lastExit = Get-UiText 'ValueUnknown' }
+    if ($tries.Count -gt 0) { $sentence = (Get-UiText 'ImeFailedAttempts') -f $tries.Count, $lastExit }
+    else { $sentence = (Get-UiText 'ImeFailedDownload') -f $statusText, $errorText }
+    Add-Finding -Id 'Ime.InstallFailed' -Severity Error -Area 'IME' -Values @($tries.Count, $lastExit, $statusText, $errorText, $sentence)
+}
+
+# Files that Code Integrity or AppLocker blocked (or would block, in audit mode) in the collection window, newest 50 per log.
+function Get-BlockedFiles {
+    param([datetime]$Since)
+    $sources = @(
+        @{ Log = 'Microsoft-Windows-CodeIntegrity/Operational'; Source = 'Code Integrity'; Blocked = 3077, 3033; Audit = 3076 }
+        @{ Log = 'Microsoft-Windows-AppLocker/MSI and Script'; Source = 'AppLocker MSI and Script'; Blocked = 8004, 8007; Audit = 8003, 8006 }
+        @{ Log = 'Microsoft-Windows-AppLocker/EXE and DLL'; Source = 'AppLocker EXE and DLL'; Blocked = 8004, 8007; Audit = 8003, 8006 }
+    )
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($source in $sources) {
+        try {
+            $filter = @{ LogName = $source.Log; Id = (@($source.Blocked) + @($source.Audit)); StartTime = $Since }
+            foreach ($entry in @(Get-WinEvent -FilterHashtable $filter -MaxEvents 50 -ErrorAction Stop)) {
+                $kind = 'Audit'
+                if (@($source.Blocked) -contains [int]$entry.Id) { $kind = 'Blocked' }
+                $rows.Add([pscustomobject]@{
+                        Time    = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+                        Source  = $source.Source
+                        Id      = $entry.Id
+                        Kind    = $kind
+                        Message = Get-ShortText ([string]$entry.Message) 400
+                    })
+            }
+        }
+        catch { }
+    }
+    return @($rows | Sort-Object Time)
 }
 
 function Get-StateMessage {
@@ -2505,17 +2832,31 @@ function Invoke-LogCollection {
     }
     & dsregcmd.exe /status 2>&1 | Out-File (Join-Path $Folder 'dsregcmd.txt')
     & mdmdiagnosticstool.exe -area 'Autopilot;DeviceEnrollment;DeviceProvisioning;TPM' -cab (Join-Path $Folder 'MdmDiagnostics.cab') 2>&1 | Out-Null
+    try {
+        $mdmFolder = Get-NativePath (Join-Path $env:windir 'System32\config\systemprofile\AppData\Local\mdm')
+        $msiLogs = @(Get-ChildItem -LiteralPath $mdmFolder -Filter '*.log' -File -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 10 | Where-Object { $_.Length -le 20MB })
+        if ($msiLogs.Count -gt 0) {
+            $msiTarget = Join-Path $Folder 'MsiLogs'
+            New-Item -ItemType Directory -Path $msiTarget -Force | Out-Null
+            foreach ($msiLog in $msiLogs) { Copy-Item -LiteralPath $msiLog.FullName -Destination $msiTarget -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    catch { }
     $logs = 'Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin',
     'Microsoft-Windows-ModernDeployment-Diagnostics-Provider/Autopilot',
     'Microsoft-Windows-ModernDeployment-Diagnostics-Provider/ManagementService',
     'Microsoft-Windows-User Device Registration/Admin',
     'Microsoft-Windows-AAD/Operational',
     'Microsoft-Windows-Shell-Core/Operational',
-    'Microsoft-Windows-Provisioning-Diagnostics-Provider/Admin'
+    'Microsoft-Windows-Provisioning-Diagnostics-Provider/Admin',
+    'Microsoft-Windows-CodeIntegrity/Operational',
+    'Microsoft-Windows-AppLocker/MSI and Script',
+    'Microsoft-Windows-AppLocker/EXE and DLL'
     foreach ($log in $logs) {
         $target = Join-Path $Folder (($log -replace '[/ ]', '_') + '.evtx')
         & wevtutil.exe epl $log $target /ow:true 2>&1 | Out-Null
     }
+    & wevtutil.exe epl Application (Join-Path $Folder 'Application_MsiInstaller.evtx') '/q:*[System[Provider[@Name=''MsiInstaller'']]]' /ow:true 2>&1 | Out-Null
     $keys = @{
         'Enrollments'              = 'HKLM\SOFTWARE\Microsoft\Enrollments'
         'Provisioning'             = 'HKLM\SOFTWARE\Microsoft\Provisioning'
@@ -4677,7 +5018,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.7.0'
+$ScriptVersion = '1.7.1'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
@@ -4741,6 +5082,7 @@ $events = @()
 $errorCodes = @()
 $selfDeploying = $false
 $profileIsHybrid = $false
+$profileAssigned = $false
 $enrolledNow = $false
 
 # Each step is dot-sourced below so its variables land in script scope.
@@ -4754,8 +5096,9 @@ $steps = @(
     @{ Key = 'Autopilot'; Action = {
             $autopilot = Get-AutopilotProfile
             $report['AutopilotProfile'] = $autopilot
-            $selfDeploying = [bool]$autopilot['Derived.SelfDeploying']
-            $profileIsHybrid = ($autopilot['Derived.JoinType'] -eq 'Hybrid Entra join')
+            $profileAssigned = Test-AutopilotAssigned $autopilot
+            $selfDeploying = ($profileAssigned -and [bool]$autopilot['Derived.SelfDeploying'])
+            $profileIsHybrid = ($profileAssigned -and $autopilot['Derived.JoinType'] -eq 'Hybrid Entra join')
         }
     }
     @{ Key = 'Join'; Action = {
@@ -4772,10 +5115,9 @@ $steps = @(
     @{ Key = 'Hybrid'; Action = { $report['Hybrid'] = Get-HybridJoinState -ProfileIsHybrid $profileIsHybrid -Device $device } }
     @{ Key = 'Tpm'; Action = { $report['Tpm'] = Get-TpmInfo -AttestationRequired $selfDeploying } }
     @{ Key = 'Mdm'; Action = {
-            $hasProfile = ($autopilot.Contains('CloudAssignedTenantId') -or $autopilot.Contains('Cache.CloudAssignedTenantId'))
-            $unmanaged = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO' -and -not $hasProfile)
             $notJoined = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO')
-            $report['MdmEnrollment'] = @(Get-MdmEnrollment -Unmanaged $unmanaged -NotJoined $notJoined)
+            $inOobe = ((Get-DeviceValue $device 'OOBEInProgress') -eq '1')
+            $report['MdmEnrollment'] = @(Get-MdmEnrollment -NotJoined $notJoined -NotAssigned ($notJoined -and -not $profileAssigned) -Autopilot $autopilot -InOobe $inOobe)
             $enrolledNow = (@($report['MdmEnrollment'] | Where-Object { $_.ProviderID -eq 'MS DM Server' }).Count -gt 0)
             $report['EnrollmentAttempts'] = @(Get-EnrollmentAttempts)
             $failedAttempts = @($report['EnrollmentAttempts'] | Where-Object { $_.Failed })
@@ -4788,7 +5130,11 @@ $steps = @(
                     $attemptTime = [datetime]::MinValue
                     if ([datetime]::TryParse([string]$latestAttempt.Time, [ref]$attemptTime) -and $attemptTime -lt (Get-Date).AddDays(-7)) { $attemptSeverity = 'Info' }
                 }
-                Add-Finding -Id 'Mdm.AttemptsFailed' -Severity $attemptSeverity -Area 'MDM' -Values @($failedAttempts.Count, $latestAttempt.Error, $latestAttempt.Time)
+                # Only HTTP 429 answers on a device that enrolled afterwards: the service throttled and the retry worked.
+                if ($enrolledNow -and @($failedAttempts | Where-Object { ([string]$_.Error) -notlike '0x801901ad*' }).Count -eq 0) {
+                    Add-Finding -Id 'Mdm.AttemptsThrottled' -Severity Info -Area 'MDM' -Values @($failedAttempts.Count, $latestAttempt.Time)
+                }
+                else { Add-Finding -Id 'Mdm.AttemptsFailed' -Severity $attemptSeverity -Area 'MDM' -Values @($failedAttempts.Count, $latestAttempt.Error, $latestAttempt.Time) }
             }
         }
     }
@@ -4806,6 +5152,9 @@ $steps = @(
             $report['Ime'] = Get-ImeStatus
             $report['Win32Apps'] = @(Get-Win32AppState -NameMap $appNames)
             $report['MsiApps'] = @(Get-MsiAppState)
+            $report['MsiInstallAttempts'] = @(Get-MsiInstallAttempts -Since $since -Max $MaxEventsPerLog -MsiApps $report['MsiApps'])
+            $report['InstallerLog'] = @(Get-InstallerLogSummary -MsiApps $report['MsiApps'] -Attempts $report['MsiInstallAttempts'])
+            Add-ImeInstallFinding -Ime $report['Ime'] -MsiApps $report['MsiApps'] -Attempts $report['MsiInstallAttempts']
             $report['Scripts'] = @(Get-ScriptState)
             $report['ImeLogErrors'] = @(Get-ImeLogErrors)
         }
@@ -4816,6 +5165,12 @@ $steps = @(
     @{ Key = 'Events'; Action = {
             $events = @(Get-DiagEvents -Since $since -Max $MaxEventsPerLog)
             $report['Events'] = @($events | Select-Object Time, Level, Log, Id, Message)
+            $report['BlockedFiles'] = @(Get-BlockedFiles -Since $since)
+            $blocked = @($report['BlockedFiles'] | Where-Object { $_.Kind -eq 'Blocked' })
+            if ($blocked.Count -gt 0 -and (Test-RecentProvisioning -Report $report)) {
+                $newestBlocked = $blocked | Select-Object -Last 1
+                Add-Finding -Id 'Security.FilesBlocked' -Severity Warning -Area 'Security' -Values @($blocked.Count, ('{0} {1}' -f $newestBlocked.Time, (Get-ShortText $newestBlocked.Message 200)))
+            }
             $errorCodes = @(Get-EventErrorCodes -Events $events)
             $report['EventErrorCodes'] = $errorCodes
             foreach ($code in ($errorCodes | Select-Object -First 5)) {
@@ -4955,6 +5310,9 @@ if ($runInThread) {
     Write-Section 'Intune Management Extension' $report['Ime']
     Write-Section 'Win32 apps' ($report['Win32Apps'] | Select-Object Name, Context, Enforcement, ErrorCode)
     Write-Section 'MSI (LOB) apps' ($report['MsiApps'] | Select-Object Name, ProductCode, Status, LastError)
+    Write-Section 'MSI install attempts' $report['MsiInstallAttempts']
+    Write-Section 'Agent installer log (failure)' $report['InstallerLog']
+    Write-Section 'Blocked files (Code Integrity and AppLocker)' ($report['BlockedFiles'] | Select-Object Time, Source, Id, Kind, Message)
     Write-Section 'Platform scripts' ($report['Scripts'] | Select-Object Script, Result, ExitCode)
     Write-Section 'IME log errors (latest 10)' ($report['ImeLogErrors'] | Select-Object -Last 10)
     if (-not $SkipNetwork) {
@@ -4973,7 +5331,8 @@ if ($runInThread) {
         Findings = 'Findings'; Deployment = 'Deployment'; Device = 'Device'; AutopilotProfile = 'Autopilot profile'; JoinState = 'Join state (dsregcmd)'
         Hybrid = 'Hybrid join'; Tpm = 'TPM'; MdmEnrollment = 'MDM enrollment'; EnrollmentAttempts = 'MDM enrollment attempts'; EspCategories = 'ESP categories'
         EspTracking = 'ESP tracked items'; EspExpectedItems = 'ESP expected items'; Ime = 'Intune Management Extension'
-        Win32Apps = 'Win32 apps'; MsiApps = 'MSI (LOB) apps'; Scripts = 'Platform scripts'; ImeLogErrors = 'IME log errors'
+        Win32Apps = 'Win32 apps'; MsiApps = 'MSI (LOB) apps'; MsiInstallAttempts = 'MSI install attempts'; InstallerLog = 'Agent installer log (failure)'
+        BlockedFiles = 'Blocked files (Code Integrity and AppLocker)'; Scripts = 'Platform scripts'; ImeLogErrors = 'IME log errors'
         Network = 'Network'; Endpoints = 'Endpoints'; Misc = 'Other'; EventErrorCodes = 'Error codes in events'; Events = 'Event timeline'
     }
 
