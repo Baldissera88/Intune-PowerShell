@@ -40,18 +40,17 @@ Run elevated.
 
 ## Window
 
-The window is built for a first-line supporter. It has the layout of the 1.3 window with the look of the other Vice tools. It is a fixed 780 px wide window, 438 px high, so it fits on a 1024 x 768 OOBE screen. The details fold out below and make it 720 px high.
+The window is built for a first-line supporter. It has the layout of the 1.3 window with the look of the other Vice tools. It is a fixed 780 px wide window, 444 px high, so it fits on a 1024 x 768 OOBE screen. The details fold out below and make it 812 px high. When that does not fit on the screen, the window moves up.
 
 - **Header:** the title, and under it computer name and serial number. On the right the version and the author. A line in the accent colour separates the header from the rest. The title bar shows the tool, version, author and computer name.
-- **Left column:** one row per check, live. A hollow circle is waiting, a triangle is running, a green check mark is done without findings, an amber check mark is done with warnings and a red cross is done with errors.
+- **Left column:** "Setup progress", the three groups of the Enrollment Status Page: Device preparation, Device setup and Account setup. A hollow circle is waiting, a triangle is running, a check mark is done and a cross is failed. The group that is running or has failed opens and shows its steps (for example "Registering your device for mobile management (6, 0x80180005)"). The data is the status the Enrollment Status Page itself writes to the registry, so the column shows what the user sees on the screen. The technical checks no longer have rows; their results are in the log under the details.
 - **Right column:**
-  - A verdict card with a colour bar (red when a problem was found, amber for things to check, green when nothing was found, grey while running or when the device is simply not managed), the headline and the conclusion in one sentence. The verdict shows the most likely root cause: the highest severity first, and within it the finding that usually causes the others (clock and network, TPM, profile, join, enrollment, ESP, apps).
-  - The five phases (Profile, Join, Enrollment, Device setup, User setup; a phase after a failed phase is shown as pending).
+  - A verdict card with a colour bar and the headline and conclusion. There are five outcomes: "Setup failed" (red, with the failed step and the meaning of its error code), "A problem was found" (red), "Setup is running" (accent colour: nothing is wrong, wait), "Things to check" (amber) and "Setup is complete" or "No problems found" (green). A device that is not managed, or that waits for sign-in, gets a grey card. Error codes seen in the event logs are notes only and never decide the verdict. When the Autopilot profile name is known, "Setup is running" and "Waiting for sign-in" name it.
   - The numbered steps under "Do this now".
-- **Progress bar and status line** across the full width.
+- **Progress bar and status line** across the full width. When done, the status line reads for example "12 checks done. 0 error(s), 1 warning(s), 3 note(s)."
 - **Buttons:** `Copy to ticket`, `Show details` / `Hide details`, `Collect logs`, `Save to USB`, `Send to support` (only when a valid upload address is configured), `Run again` and `Close`. `Run again` repeats all checks in the same window and writes a new report. The buttons that need results are disabled until the checks are done. `Esc` closes the window.
-- **Details** fold out below the buttons: all findings (severity, area, finding) with the message and steps of the selected one, the log, `Open report` and `All details`. `-Advanced` opens the window with the details already shown.
-- `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, phases, steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run.
+- **Details** fold out below the buttons: the **Deployment** list (Autopilot profile, mode, join type, tenant, device name template, when the profile was downloaded, Autopilot and Entra device IDs, the account the device enrolled with, the Enrollment Status Page settings in words, the apps the page tracks, Windows version and model), all findings (severity, area, finding) with a selected row in the window colours, the message and steps of the selected finding, the log, `Open report` and `All details`. The name of the ESP profile is not stored on the device, so the list points to Intune for it. `-Advanced` opens the window with the details already shown.
+- `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, setup progress, the deployment lines (profile, mode, join type, tenant, ESP settings), steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run.
 - **Themes:** `Vice` (default, dark with magenta accent), `Light` and `Dark`, chosen with `-Theme`. The title bar is made dark on dark themes where Windows allows it.
 
 The checks run in a second runspace (the script starts itself with `-Console -WorkerState`), so the window stays responsive while slow checks run. If the script is not running from a file, or the worker cannot start, the checks run in the window's own thread instead. Closing the window stops the checks. The endpoint test starts all TCP connections at once and then does the TLS handshakes one by one.
@@ -88,13 +87,13 @@ The tool is English only.
 - Join state from `dsregcmd`, and for hybrid join the domain controller lookup and `NetSetup.LOG`.
 - TPM version, attestation capability and EK certificate, judged against the profile.
 - MDM enrollment, MDM certificate, scheduled tasks and last successful sync.
-- Enrollment Status Page categories and tracked items, with app names resolved from the IME logs.
+- Enrollment Status Page categories and steps, and tracked items, with app names resolved from the IME logs.
 - Win32 apps, MSI (LOB) apps and platform scripts, plus the latest errors in the IME logs.
 - TLS handshake to the Autopilot, Intune and Entra endpoints, signs of TLS inspection, proxy and clock offset.
 - A merged timeline from the relevant event logs and a count of the error codes found in it.
 
 ## Output
 
-An HTML report, a JSON report and a plain-text summary for tickets are written to the output folder. The HTML report starts with the verdict, the phases and the steps. In the JSON report each finding has `Id`, `Severity`, `Area`, `Priority`, `Message`, `Steps` and `Values`; `Verdict` and `Phases` are included. The endpoint test connects directly and does not use a proxy.
+An HTML report, a JSON report and a plain-text summary for tickets are written to the output folder. The HTML report starts with the verdict, the setup progress and the steps, and the Deployment table comes right after the findings. In the JSON report each finding has `Id`, `Severity`, `Area`, `Priority`, `Message`, `Steps` and `Values`; `Verdict` (with `Tone`), `SetupProgress` (stage, three groups with their steps) and `Deployment` (name and value pairs) are included. The endpoint test connects directly and does not use a proxy.
 
 The window title is set with `$BrandTitle` in the main section of the script.

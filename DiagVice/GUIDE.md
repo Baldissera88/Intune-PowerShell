@@ -22,13 +22,23 @@ The main window is all you normally need.
 
 | Part | What it tells you |
 |---|---|
-| Left column | The checks, one row each. A check mark is done, an amber check mark means warnings, a red cross means errors, a triangle is the check that is running. |
-| Verdict card | Red: a problem was found. Amber: things to check. Green: no problems found. The sentence under the headline is the most likely cause. |
-| Phase row | How far setup got: Profile, Join, Enrollment, Device setup, User setup. A red phase is where it stopped. |
+| Left column | The three groups of the Enrollment Status Page, as the user sees them: Device preparation, Device setup and Account setup. A hollow circle is waiting, a triangle is running, a check mark is done and a cross is failed. The group that is running or has failed opens and shows its steps. |
+| Verdict card | The headline and the sentence under it tell you what is going on. See the list below. |
 | Do this now | The steps to take, in order. Follow them from the top. |
+
+The verdict is one of these:
+
+- **Setup failed** (red). A step of the Enrollment Status Page failed. The sentence names the group, the step and the error code with its meaning. Follow the steps.
+- **A problem was found** (red). Something is wrong that is not a failed setup step, for example no Intune enrollment or an expired certificate. Follow the steps.
+- **Setup is running** (accent colour). Nothing is wrong so far. The sentence says which step is running, and the profile name when it is known. Wait, and press **Run again** to follow it. If nothing has moved after 30 minutes, hand the case over.
+- **Things to check** (amber). Setup is not failing, but there are warnings. The sentence is the most likely one. They are all listed under **Show details**.
+- **Setup is complete** or **No problems found** (green). Nothing was found.
+
+Grey cards are not problems: **Waiting for sign-in** means the profile is downloaded and the user has not signed in yet, and **This device is not managed** means there is nothing to diagnose. Error codes found in the event logs are only notes in the list and never decide the verdict.
 
 **Show details** unfolds the part for second-line support below the buttons:
 
+- **Deployment**: which Autopilot profile and mode the device got, join type, tenant, device name template, the Enrollment Status Page settings in words, the apps the page tracks, Windows version and model. The name of the ESP profile is not stored on the device; look it up in Intune.
 - The list of everything that was found. Select a line to see its message and steps.
 - The log of what the tool did.
 - **Open report** opens the HTML report, and **All details** opens every table the tool collected.
@@ -39,7 +49,7 @@ The main window is all you normally need.
 
 If the steps do not solve it, send the result to second-line support in one of these ways.
 
-1. **Copy to ticket** copies a short summary to the clipboard: device, verdict, phases, steps and all errors and warnings. Paste it into the ticket. This is enough for most cases.
+1. **Copy to ticket** copies a short summary to the clipboard: device, profile, mode, join type, tenant, ESP settings, verdict, setup progress, steps and all errors and warnings. Paste it into the ticket. This is enough for most cases.
 2. **Save to USB** collects the full log package and copies it to a `DiagVice` folder on a USB drive. Insert the drive first.
 3. **Send to support** uploads the same log package. The button is only there when your organisation has set up an upload address.
 
