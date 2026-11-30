@@ -33,6 +33,8 @@ The main window is all you normally need.
 - The log of what the tool did.
 - **Open report** opens the HTML report, and **All details** opens every table the tool collected.
 
+**Run again** repeats all checks in the same window, for example after you have followed the steps or waited for an installation. Each run writes a new report.
+
 ## Hand the case over
 
 If the steps do not solve it, send the result to second-line support in one of these ways.

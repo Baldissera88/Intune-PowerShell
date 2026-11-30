@@ -264,6 +264,9 @@ $script:Text = @{
             BtnShowDetails = 'Show details'
             BtnHideDetails = 'Hide details'
             BtnClose = 'Close'
+            BtnRerun = 'Run again'
+            LogRerun = 'Running the checks again'
+            LogRerunFailed = 'The new run failed, showing the previous result: {0}'
             ColSeverity = 'Severity'
             ColArea = 'Area'
             ColFinding = 'Finding'
@@ -2339,10 +2342,10 @@ function New-DiagWindow {
 
     # Buttons, placed by Set-DiagButtonLayout
     $buttons = @{}
-    foreach ($key in 'Copy', 'Toggle', 'Collect', 'Usb', 'Send', 'Close') {
+    foreach ($key in 'Copy', 'Toggle', 'Collect', 'Usb', 'Send', 'Rerun', 'Close') {
         $buttons[$key] = New-DiagButton -Parent $form -X 16 -Y 394 -W 100 -H 32 -Primary:($key -eq 'Copy')
     }
-    foreach ($key in 'Copy', 'Collect', 'Usb', 'Send') { $buttons[$key].Enabled = $false }
+    foreach ($key in 'Copy', 'Collect', 'Usb', 'Send', 'Rerun') { $buttons[$key].Enabled = $false }
     $buttons['Send'].Visible = $false
     foreach ($key in 'Collect', 'Usb', 'Send') { $buttons[$key].Tag = @{ Action = $key } }
     $buttons['Copy'].Text = Get-UiText 'BtnCopy'
@@ -2350,6 +2353,7 @@ function New-DiagWindow {
     $buttons['Collect'].Text = Get-UiText 'BtnCollect'
     $buttons['Usb'].Text = Get-UiText 'BtnUsb'
     $buttons['Send'].Text = Get-UiText 'BtnSend'
+    $buttons['Rerun'].Text = Get-UiText 'BtnRerun'
     $buttons['Close'].Text = Get-UiText 'BtnClose'
 
     # Details area below the buttons, shown when the form grows
@@ -2398,6 +2402,7 @@ function New-DiagWindow {
     foreach ($key in 'Collect', 'Usb', 'Send') {
         $buttons[$key].Add_Click({ Start-DiagJob -Ui ($this.FindForm().Tag) -Action ([string]$this.Tag['Action']) })
     }
+    $buttons['Rerun'].Add_Click({ Start-DiagRerun -Ui ($this.FindForm().Tag) })
     $buttons['OpenReport'].Add_Click({
             $state = $this.FindForm().Tag
             try { Start-Process $state.HtmlPath -ErrorAction Stop }
@@ -2416,6 +2421,7 @@ function New-DiagWindow {
             $state = $this.Tag
             if ($state -isnot [hashtable]) { return }
             Update-DiagWorker -Ui $state
+            if ($state.Rerun -and $state.WorkerFinished) { Complete-DiagRerun -Ui $state }
             Update-DiagJob -Ui $state
             if ($null -eq $state.Worker -and $null -eq $state.Job) { $this.Stop() }
         })
@@ -2446,7 +2452,7 @@ function New-DiagWindow {
         HtmlPath = $null; JsonPath = $null; TxtPath = $null; OutputPath = $null; BaseName = $null
         ZipPath = $null; UploadUrl = $null; UploadTarget = $null; ErrorCount = 0; WarningCount = 0
         Timer = $timer; Worker = $null; WorkerFinished = $false; WorkerResult = $null; WorkerError = ''; DeviceApplied = $false
-        Job = $null
+        Job = $null; Rerun = $false; PrevStates = $null; WorkerParameters = $null; UploadCheck = $null
     }
     $form.Tag = $window
     $timer.Tag = $window
@@ -2465,7 +2471,7 @@ function Set-DiagButtonLayout {
     param($Ui)
     $keys = @('Copy', 'Toggle', 'Collect', 'Usb')
     if ($Ui.SendVisible) { $keys += 'Send' }
-    $keys += 'Close'
+    $keys += 'Rerun', 'Close'
     $gap = 8
     $width = [int][math]::Floor((748 - $gap * ($keys.Count - 1)) / $keys.Count)
     $x = 16
@@ -2787,6 +2793,8 @@ function Show-DiagResults {
     $Ui.Buttons['Copy'].Enabled = $true
     $Ui.Buttons['Collect'].Enabled = $true
     $Ui.Buttons['Usb'].Enabled = $true
+    $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
+    $Ui.UploadCheck = $UploadCheck
     if ($UploadCheck -and $UploadCheck.Ok) {
         $Ui.UploadUrl = $UploadAddress
         $Ui.UploadTarget = $UploadCheck.Target
@@ -2799,6 +2807,56 @@ function Show-DiagResults {
         Add-DiagLog $Ui ((Get-UiText 'LogUploadRejected') -f (Get-UiText $UploadCheck.Reason))
     }
     Show-DiagPaintError -Ui $Ui
+}
+
+# Runs the checks again from the window. The previous result comes back if the new run fails.
+function Start-DiagRerun {
+    param($Ui)
+    if ($Ui.Form.IsDisposed -or -not $Ui.Done -or $null -ne $Ui.Worker -or $null -ne $Ui.Job -or -not $Ui.WorkerParameters) { return }
+    foreach ($key in 'Copy', 'Collect', 'Usb', 'Send', 'Rerun', 'OpenReport', 'AllDetails') { $Ui.Buttons[$key].Enabled = $false }
+    $Ui.PrevStates = $Ui.StepStates.Clone()
+    $Ui.Done = $false
+    $Ui.Rerun = $true
+    $Ui.WorkerResult = $null
+    $Ui.WorkerError = ''
+    $Ui.WorkerFinished = $false
+    Reset-DiagRun -Ui $Ui
+    Update-DiagView -Ui $Ui
+    Add-DiagLog $Ui (Get-UiText 'LogRerun') -NoDoEvents
+    try { Start-DiagWorker -Ui $Ui -ScriptPath $script:SelfPath -Parameters $Ui.WorkerParameters }
+    catch {
+        $Ui.WorkerError = [string]$_.Exception.Message
+        Complete-DiagRerun -Ui $Ui
+    }
+}
+
+# Called by the timer when the worker of a second run has finished. Never throws.
+function Complete-DiagRerun {
+    param($Ui)
+    try {
+        $Ui.Rerun = $false
+        $result = $Ui.WorkerResult
+        Stop-DiagRunspace -Ui $Ui -Name 'Worker'
+        if ($Ui.Form.IsDisposed) { return }
+        if ($result) {
+            $Ui.ZipPath = $null
+            $check = $null
+            if ($Ui.UploadUrl) { $check = $Ui.UploadCheck }
+            Show-DiagResults -Ui $Ui -Report $result['Report'] -Titles $result['Titles'] -Findings @($result['Findings']) -Phases @($result['Phases']) -HtmlPath $result['HtmlPath'] -JsonPath $result['JsonPath'] -TxtPath $result['TxtPath'] -OutputPath $Ui.OutputPath -BaseName $result['BaseName'] -UploadAddress $Ui.UploadUrl -UploadCheck $check
+            return
+        }
+        Add-DiagLog $Ui ((Get-UiText 'LogRerunFailed') -f $Ui.WorkerError) -NoDoEvents
+        for ($i = 0; $i -lt $Ui.StepStates.Length; $i++) { $Ui.StepStates[$i] = $Ui.PrevStates[$i] }
+        $Ui.Done = $true
+        Update-DiagView -Ui $Ui
+        foreach ($key in 'Copy', 'Usb', 'AllDetails', 'Rerun') { $Ui.Buttons[$key].Enabled = $true }
+        $Ui.Buttons['OpenReport'].Enabled = [bool]($Ui.HtmlPath -and (Test-Path -LiteralPath $Ui.HtmlPath))
+        $Ui.Buttons['Collect'].Enabled = (-not $Ui.ZipPath)
+        if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
+    }
+    catch {
+        try { Add-DiagLog $Ui ([string]$_.Exception.Message) -NoDoEvents } catch { }
+    }
 }
 
 function Set-DiagStep {
@@ -2949,7 +3007,7 @@ function Start-DiagJob {
             return
         }
     }
-    foreach ($key in 'Collect', 'Usb', 'Send') { $Ui.Buttons[$key].Enabled = $false }
+    foreach ($key in 'Collect', 'Usb', 'Send', 'Rerun') { $Ui.Buttons[$key].Enabled = $false }
     $stage = ''
     if (-not ($Ui.ZipPath -and (Test-Path -LiteralPath $Ui.ZipPath))) {
         $stage = Get-UiText 'LogCollecting'
@@ -3016,6 +3074,7 @@ function Update-DiagJob {
             Stop-DiagRunspace -Ui $Ui -Name 'Job'
             Add-DiagLog $Ui ([string]$_.Exception.Message) -NoDoEvents
             foreach ($key in 'Collect', 'Usb') { $Ui.Buttons[$key].Enabled = $true }
+            $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
         }
         catch { }
     }
@@ -3050,6 +3109,7 @@ function Complete-DiagJob {
     $Ui.Buttons['Collect'].Enabled = (-not $Ui.ZipPath)
     $Ui.Buttons['Usb'].Enabled = $true
     if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
+    $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
     Update-DiagStatus -Ui $Ui
 }
 
@@ -3218,6 +3278,7 @@ if ($ui) {
     if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
         $workerParameters = @{ OutputPath = $OutputPath; Days = $Days; MaxEventsPerLog = $MaxEventsPerLog; Language = $script:Lang; Console = $true }
         if ($SkipNetwork) { $workerParameters['SkipNetwork'] = $true }
+        $ui.WorkerParameters = $workerParameters
         try {
             Start-DiagWorker -Ui $ui -ScriptPath $PSCommandPath -Parameters $workerParameters
             $workerStarted = $true

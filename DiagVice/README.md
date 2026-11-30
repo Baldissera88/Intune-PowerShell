@@ -49,7 +49,7 @@ The window is built for a first-line supporter. It has the layout of the 1.3 win
   - The five phases (Profile, Join, Enrollment, Device setup, User setup; a phase after a failed phase is shown as pending).
   - The numbered steps under "Do this now".
 - **Progress bar and status line** across the full width.
-- **Buttons:** `Copy to ticket`, `Show details` / `Hide details`, `Collect logs`, `Save to USB`, `Send to support` (only when a valid upload address is configured) and `Close`. The buttons that need results are disabled until the checks are done. `Esc` closes the window.
+- **Buttons:** `Copy to ticket`, `Show details` / `Hide details`, `Collect logs`, `Save to USB`, `Send to support` (only when a valid upload address is configured), `Run again` and `Close`. `Run again` repeats all checks in the same window and writes a new report. The buttons that need results are disabled until the checks are done. `Esc` closes the window.
 - **Details** fold out below the buttons: all findings (severity, area, finding) with the message and steps of the selected one, the log, `Open report` and `All details`. `-Advanced` opens the window with the details already shown.
 - `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, phases, steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run.
 - **Themes:** `Vice` (default, dark with magenta accent), `Light` and `Dark`, chosen with `-Theme`. The title bar is made dark on dark themes where Windows allows it.
