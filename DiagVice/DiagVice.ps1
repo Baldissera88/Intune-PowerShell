@@ -3217,6 +3217,8 @@ function Show-ReportWindow {
                 if ($this.SelectedIndex -lt 0 -or $this.SelectedIndex -ge $state.Tables.Count) { return }
                 $table = $state.Tables[$this.SelectedIndex]
                 $state.Current = $table.Key
+                # Repaint the whole list, or the mark of the previous entry can stay behind.
+                $this.Invalidate()
                 $state.Grid.DataSource = $table.Data
             }
             catch { Save-DiagError $_ }
