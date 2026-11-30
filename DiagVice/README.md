@@ -4,7 +4,7 @@ A single PowerShell script that diagnoses Windows Autopilot and Intune enrollmen
 
 It runs in OOBE (Shift+F10) and in the full OS. No modules and no Graph access are needed.
 
-Status: version 1.0 ran on one unmanaged PC. Everything added since then, including the verdict, phases, window layout and languages in 1.2.0 and the USB and upload transfer in 1.3.0, has not been run on a device yet. Expect fixes.
+Status: 1.3.0 was run on a device with a failed Enrollment Status Page and missed the failure. 1.3.1 fixes that from the collected data, but 1.3.1 itself has not been run on a device yet. Expect fixes.
 
 ## Usage
 
