@@ -29,7 +29,6 @@ Run elevated.
 | `-Console` | Do not open the window; write everything to the console. Used automatically when the session is not interactive. |
 | `-Advanced` | Open the window on the Findings tab instead of the Overview tab. |
 | `-Theme` | `Vice` (default), `Light` or `Dark`. Colours of the window; can also be changed with the Theme button. Nothing is saved between runs. |
-| `-Language` | `auto` (default), `da`, `en`, `de`, `fr` or `it`. Language of the window, the console summary and the reports. `auto` uses the Windows display language and falls back to English. |
 | `-UploadUrl` | Azure Blob Storage container address with a write-only SAS. Enables "Send to support". See below. |
 | `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. |
 | `-Days` | How far back to read event logs. Default 7. |
@@ -73,9 +72,9 @@ Recommended SAS: a private container, permission **Create** only, HTTPS only, a 
 
 With `-Console -Collect`, the zip is uploaded automatically when a valid address is configured.
 
-## Languages
+## Language
 
-Danish, English, German, French and Italian. The `Language` menu in the window header switches every text immediately without running the checks again. In the console and the reports the language comes from `-Language`. Raw technical data (registry values, event messages, error code descriptions, the `All details` tables) stays in English.
+The tool is English only.
 
 ## What it checks
 
