@@ -2245,6 +2245,7 @@ $script:PaintError = ''
 $script:PaintErrorShown = $false
 $script:DwmUnavailable = $false
 $script:ThemeUnavailable = $false
+$script:DarkModeRequested = $false
 $script:DiagHeightSimple = 444
 $script:DiagHeightFull = 812
 $script:DiagRowHeight = 22
@@ -2407,11 +2408,20 @@ function Set-DiagScrollTheme {
         if (-not [bool]$script:Palette['IsDark'] -or $script:ThemeUnavailable) { return }
         if ($null -eq $Control -or $Control.IsDisposed -or -not $Control.IsHandleCreated) { return }
         if ($null -eq ('DiagViceNative.Theme' -as [type])) {
-            try { Add-Type -Namespace DiagViceNative -Name Theme -ErrorAction Stop -MemberDefinition '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, string idList);' }
+            try { Add-Type -Namespace DiagViceNative -Name Theme -ErrorAction Stop -MemberDefinition '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, string idList); [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#135")] public static extern int SetPreferredAppMode(int mode); [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#136")] public static extern void FlushMenuThemes();' }
             catch {
                 $script:ThemeUnavailable = $true
                 return
             }
+        }
+        # Scrollbars only follow the dark theme when the process has asked for dark mode (2 = force dark).
+        if (-not $script:DarkModeRequested) {
+            $script:DarkModeRequested = $true
+            try {
+                [void][DiagViceNative.Theme]::SetPreferredAppMode(2)
+                [DiagViceNative.Theme]::FlushMenuThemes()
+            }
+            catch { }
         }
         [void][DiagViceNative.Theme]::SetWindowTheme($Control.Handle, 'DarkMode_Explorer', $null)
     }
@@ -3765,7 +3775,12 @@ $steps = @(
             if ($failedAttempts.Count -gt 0) {
                 $latestAttempt = $failedAttempts | Select-Object -Last 1
                 $attemptSeverity = 'Error'
-                if ($enrolledNow) { $attemptSeverity = 'Warning' }
+                if ($enrolledNow) {
+                    $attemptSeverity = 'Warning'
+                    # An old failure on a device that enrolled afterwards is history, not something to act on.
+                    $attemptTime = [datetime]::MinValue
+                    if ([datetime]::TryParse([string]$latestAttempt.Time, [ref]$attemptTime) -and $attemptTime -lt (Get-Date).AddDays(-7)) { $attemptSeverity = 'Info' }
+                }
                 Add-Finding -Id 'Mdm.AttemptsFailed' -Severity $attemptSeverity -Area 'MDM' -Values @($failedAttempts.Count, $latestAttempt.Error, $latestAttempt.Time)
             }
         }
