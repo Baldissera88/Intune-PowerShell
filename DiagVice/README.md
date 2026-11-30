@@ -6,7 +6,7 @@ It runs in OOBE (Shift+F10) and in the full OS. No modules and no Graph access a
 
 Status: run on an unmanaged PC and on a device with a failed Enrollment Status Page. Not yet run across the other failure types it checks for, so expect fixes.
 
-Supporters: see the [guide](GUIDE.md).
+Install: see [INSTALL.md](INSTALL.md). Supporters: see the [guide](GUIDE.md).
 
 ## Usage
 
