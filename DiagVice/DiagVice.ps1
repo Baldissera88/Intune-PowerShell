@@ -26,7 +26,7 @@
 
 .RELEASENOTES
 1.6.1 A failed setup is explained from the failed parts, the apps the page tracks, the network errors in the
-      event logs and a failed platform script. All details has a list of tables, one line per row and the
+      event logs and a failed platform script. The All details window has a list of tables, one line per row and the
       selected row in full below the grid. Dark scrollbars are requested before the first window exists.
 1.6.0 The left column follows the Enrollment Status Page (Device preparation, Device setup, Account setup)
       instead of listing the checks, and the verdict says when setup is simply running. The phase row is
@@ -268,11 +268,13 @@ $script:Text = @{
             VerdictAppsInstalling = '{0} was installing'
             VerdictAppsInstallingMany = '{0} were installing'
             VerdictAppsWaiting = '{0} had not started'
-            VerdictRetryStep1 = 'Press Try again on the setup screen. Setup continues with the remaining apps.'
-            VerdictRetryStep2 = 'If it stops again at the same app, that app is the cause: {0}.'
-            VerdictRetryStep3 = 'Use a wired network if the device is on Wi-Fi.'
-            VerdictRetryStep4 = 'Send the report to second-line support if it fails twice.'
-            VerdictNetwork = 'The event logs show {0} network errors ({1}), so the connection may have dropped during setup.'
+            VerdictNetworkStep = 'Check the network first: use a wired connection or another Wi-Fi if possible.'
+            VerdictRetryAgain = 'Press Try again on the setup screen, if it is shown. Setup continues with the remaining apps.'
+            VerdictRetrySame = 'If it stops again while the same app is installing, that app is the likely cause: {0}.'
+            VerdictRetrySameMany = 'If it stops again while the same apps are installing, one of these apps is the likely cause: {0}.'
+            VerdictRetryWired = 'Use a wired network if the device is on Wi-Fi.'
+            VerdictRetrySend = 'Send the report to second-line support if it fails twice.'
+            VerdictNetwork = 'The event logs show {0} network errors (most often {1}), so the connection may have dropped during setup.'
             VerdictScript = 'A platform script also failed (id {0}, exit code {1}).'
             ValueUnknown = 'unknown'
             FactsApps = '{0}: {1} installed, {2} installing, {3} waiting, {4} failed'
@@ -910,7 +912,7 @@ function Get-TrackedApps {
 
 # The sentence about the tracked apps with the steps that fit it, or $null when the apps say nothing useful.
 function Get-AppEvidence {
-    param($Apps, [string]$Language = $script:Lang)
+    param($Apps, [bool]$NetworkSeen = $false, [string]$Language = $script:Lang)
     if ($Apps.Failed -gt 0) {
         $text = (Get-UiText 'VerdictFailedApp' $Language) -f (Format-NameList -Names $Apps.FailedNames -Max 3)
         $steps = [string[]]@((Get-UiText 'VerdictFailedAppStep1' $Language), (Get-UiText 'VerdictFailedAppStep2' $Language), (Get-UiText 'VerdictFailedAppStep3' $Language))
@@ -927,35 +929,64 @@ function Get-AppEvidence {
         $clauses.Add(((Get-UiText $key $Language) -f $installingNames))
     }
     if ($Apps.Waiting -gt 0) { $clauses.Add(((Get-UiText 'VerdictAppsWaiting' $Language) -f $Apps.Waiting)) }
+    $same = New-Object System.Collections.Generic.List[string]
+    if ($installingNames) {
+        $sameKey = 'VerdictRetrySame'
+        if (@($Apps.InstallingNames).Count -gt 1) { $sameKey = 'VerdictRetrySameMany' }
+        $causeNames = (@($Apps.InstallingNames) | Select-Object -First 2) -join ', '
+        if (@($Apps.InstallingNames).Count -gt 2) { $causeNames = '{0} +{1} more' -f $causeNames, (@($Apps.InstallingNames).Count - 2) }
+        $same.Add(((Get-UiText $sameKey $Language) -f $causeNames))
+    }
     $steps = New-Object System.Collections.Generic.List[string]
-    $steps.Add((Get-UiText 'VerdictRetryStep1' $Language))
-    if ($installingNames) { $steps.Add(((Get-UiText 'VerdictRetryStep2' $Language) -f $installingNames)) }
-    $steps.Add((Get-UiText 'VerdictRetryStep3' $Language))
-    $steps.Add((Get-UiText 'VerdictRetryStep4' $Language))
+    if ($NetworkSeen) {
+        $steps.Add((Get-UiText 'VerdictNetworkStep' $Language))
+        $steps.Add((Get-UiText 'VerdictRetryAgain' $Language))
+        foreach ($line in $same) { $steps.Add($line) }
+    }
+    else {
+        $steps.Add((Get-UiText 'VerdictRetryAgain' $Language))
+        foreach ($line in $same) { $steps.Add($line) }
+        $steps.Add((Get-UiText 'VerdictRetryWired' $Language))
+    }
+    $steps.Add((Get-UiText 'VerdictRetrySend' $Language))
     $text = (Get-UiText 'VerdictAppsText' $Language) -f (Join-Words $clauses.ToArray())
     return @{ Text = $text; Steps = $steps.ToArray() }
 }
 
-# The sentence about the most frequent network error code in the event logs, or an empty string.
+# True when the device was provisioned in the last 48 hours: the Autopilot profile download time, or else the Windows install date.
+function Test-RecentProvisioning {
+    param($Report)
+    $stamp = Get-ProfileValue (Get-ReportPart $Report 'AutopilotProfile') 'PolicyDownloadDate'
+    if (-not $stamp) { $stamp = Get-DeviceValue (Get-ReportPart $Report 'Device') 'InstallDate' }
+    $time = [datetime]::MinValue
+    if (-not [datetime]::TryParse($stamp, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$time)) { return $false }
+    $hours = ([datetime]::UtcNow - $time.ToUniversalTime()).TotalHours
+    return ($hours -gt -1 -and $hours -le 48)
+}
+
+# The sentence about the network errors in the event logs, or an empty string. The count is the sum over the network
+# codes, and the most frequent one is named.
 function Get-NetworkEvidence {
     param($EventCodes, [string]$Language = $script:Lang)
     $best = $null
+    $sum = 0
     foreach ($code in $script:NetworkErrorCodes) {
         $row = @($EventCodes | Where-Object { $null -ne $_ -and ([string]$_.Code) -eq $code }) | Select-Object -First 1
-        if ($null -eq $row -or [int]$row.Count -lt $script:NetworkErrorMinCount) { continue }
+        if ($null -eq $row) { continue }
+        $sum += [int]$row.Count
         if ($null -eq $best -or [int]$row.Count -gt [int]$best.Count) { $best = $row }
     }
-    if ($null -eq $best) { return '' }
+    if ($null -eq $best -or $sum -lt $script:NetworkErrorMinCount) { return '' }
     $label = [string]$best.Code
     $meaning = Get-ErrorMeaning ([string]$best.Code)
     if ($meaning) { $label = '{0}: {1}' -f $best.Code, $meaning }
-    return ((Get-UiText 'VerdictNetwork' $Language) -f $best.Count, $label)
+    return ((Get-UiText 'VerdictNetwork' $Language) -f $sum, $label)
 }
 
-# The sentence about a failed platform script, or an empty string.
+# The sentence about a failed platform script in the device context, or an empty string.
 function Get-ScriptEvidence {
     param($Scripts, [string]$Language = $script:Lang)
-    $failed = @($Scripts | Where-Object { $null -ne $_ -and ([string]$_.Result) -eq 'Failed' }) | Select-Object -First 1
+    $failed = @($Scripts | Where-Object { $null -ne $_ -and ([string]$_.Result) -eq 'Failed' -and ([string]$_.Context) -eq 'Device' }) | Select-Object -First 1
     if ($null -eq $failed) { return '' }
     $exitCode = [string]$failed.ExitCode
     if (-not $exitCode) { $exitCode = Get-UiText 'ValueUnknown' $Language }
@@ -977,6 +1008,12 @@ function Get-FailedSetupVerdict {
         else {
             $names = Format-NameList -Names @($failedSteps | ForEach-Object { [string]$_.Name }) -Max $failedSteps.Count
             $message = ((Get-UiText 'VerdictSomeFailed' $Language) -f $Group.Name, $failedSteps.Count, $groupSteps.Count, $names) + '.'
+        }
+        # Several parts failed: keep the error code of the first one that has one.
+        $coded = $failedSteps | Where-Object { ([string]$_.Detail) -match '0x[0-9a-fA-F]{1,8}' } | Select-Object -First 1
+        if ($coded) {
+            $message = '{0} {1} ({2}).' -f $message, $coded.Name, $coded.Detail
+            $meaning = Get-ErrorMeaning ([string]$coded.Detail)
         }
     }
     elseif ($failedStep) {
@@ -1006,13 +1043,20 @@ function Get-FailedSetupVerdict {
 
     $sentences = New-Object System.Collections.Generic.List[string]
     $sentences.Add($message)
+    $recent = Test-RecentProvisioning -Report $Report
+    $network = ''
+    $scriptText = ''
+    if ($recent) {
+        $network = Get-NetworkEvidence -EventCodes (Get-ReportPart $Report 'EventErrorCodes') -Language $Language
+        $scriptText = Get-ScriptEvidence -Scripts (Get-ReportPart $Report 'Scripts') -Language $Language
+    }
     $apps = Get-TrackedApps -Tracking (Get-ReportPart $Report 'EspTracking') -Phase ([string]$Group.Name)
-    $evidence = Get-AppEvidence -Apps $apps -Language $Language
+    $evidence = Get-AppEvidence -Apps $apps -NetworkSeen ([bool]$network) -Language $Language
     if ($evidence) {
         $sentences.Add($evidence.Text)
         $steps = $evidence.Steps
     }
-    foreach ($extra in (Get-NetworkEvidence -EventCodes (Get-ReportPart $Report 'EventErrorCodes') -Language $Language), (Get-ScriptEvidence -Scripts (Get-ReportPart $Report 'Scripts') -Language $Language)) {
+    foreach ($extra in $network, $scriptText) {
         if ($extra) { $sentences.Add($extra) }
     }
     return New-VerdictObject -Tone 'error' -FindingId $source.Id -Headline (Get-UiText 'VerdictSetupFailed' $Language) -Message ($sentences -join ' ') -Steps $steps
@@ -2654,8 +2698,8 @@ function Request-DiagDarkMode {
     catch { }
 }
 
-# Dark scrollbars for a list, text box or grid on the dark themes. Edit controls use DarkMode_CFD (DarkMode_Explorer
-# when that fails), everything else DarkMode_Explorer. The scrollbar controls inside a grid are themed as well.
+# Dark scrollbars for a list, text box or grid on the dark themes. Edit controls use DarkMode_CFD where Windows has it,
+# everything else DarkMode_Explorer. The scrollbar controls inside a grid are themed as well.
 # Optional: every failure is ignored and the scrollbars stay light.
 function Set-DiagScrollTheme {
     param($Control)
@@ -2663,10 +2707,12 @@ function Set-DiagScrollTheme {
         if (-not [bool]$script:Palette['IsDark'] -or $null -eq $Control -or $Control.IsDisposed -or -not $Control.IsHandleCreated) { return }
         if (-not (Initialize-DiagTheme)) { return }
         $handle = $Control.Handle
-        [void][DiagViceNative.Theme161]::AllowDarkModeForWindow($handle, $true)
-        $result = 1
-        if ($Control -is [System.Windows.Forms.TextBoxBase]) { $result = [DiagViceNative.Theme161]::SetWindowTheme($handle, 'DarkMode_CFD', $null) }
-        if ($result -ne 0) { [void][DiagViceNative.Theme161]::SetWindowTheme($handle, 'DarkMode_Explorer', $null) }
+        try { [void][DiagViceNative.Theme161]::AllowDarkModeForWindow($handle, $true) }
+        catch { }
+        # DarkMode_CFD for edit controls exists from Windows 10 1903 (build 18362).
+        $class = 'DarkMode_Explorer'
+        if ($Control -is [System.Windows.Forms.TextBoxBase] -and [Environment]::OSVersion.Version.Build -ge 18362) { $class = 'DarkMode_CFD' }
+        [void][DiagViceNative.Theme161]::SetWindowTheme($handle, $class, $null)
         # WM_THEMECHANGED
         [void][DiagViceNative.Theme161]::SendMessage($handle, 0x031A, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
         foreach ($child in @($Control.Controls)) {
@@ -2693,6 +2739,18 @@ function Add-DiagThemeHook {
         }
     }
     catch { }
+}
+
+# Height of a read-only box frame that holds a text without a scrollbar. Update-DiagScroll shows a scrollbar when
+# lines * font height + 4 is more than the client height, and the frame adds 10 px (1 px border, 4 px padding, each side).
+# The width is measured narrower than the box, so a text measured here never wraps to more lines in the box.
+function Get-DiagBoxHeight {
+    param([string]$Text, $Font, [int]$FrameWidth)
+    if ([string]::IsNullOrEmpty($Text)) { return 0 }
+    $width = $FrameWidth - 29
+    $line = [math]::Max(1, (Get-DiagTextHeight -Text 'A' -Font $Font -Width $width))
+    $lines = [math]::Max(1, [int][math]::Round((Get-DiagTextHeight -Text $Text -Font $Font -Width $width) / $line))
+    return ($lines * $Font.Height + 4 + 10)
 }
 
 # A vertical scrollbar only when the text is taller than the box. Changing the style creates the window again; the theme hook themes the new one.
@@ -2853,6 +2911,7 @@ function New-DiagTextBox {
     else { $box = New-Object System.Windows.Forms.TextBox }
     $box.Multiline = $true
     $box.ReadOnly = $true
+    $box.TabStop = $false
     $box.BorderStyle = 'None'
     $box.ScrollBars = 'None'
     $box.Font = $script:DiagFonts[$Font]
@@ -2973,15 +3032,16 @@ function Get-DetailRows {
 function New-DetailTable {
     param($Rows)
     $table = New-Object System.Data.DataTable
-    if (@($Rows).Count -eq 0) { return $table }
+    if (@($Rows).Count -eq 0) { return , $table }
     foreach ($name in @($Rows)[0].Cells.Keys) { [void]$table.Columns.Add([string]$name) }
     [void]$table.Columns.Add('RowDetail')
     foreach ($row in @($Rows)) {
-        $values = @($row.Cells.Values | ForEach-Object { [string]$_ })
+        # The cell text is one line; the row text under the grid keeps its line breaks.
+        $values = @($row.Cells.Values | ForEach-Object { [string]$_ -replace '[\r\n\t]+', ' ' })
         $values += [string]$row.Detail
         [void]$table.Rows.Add([object[]]$values)
     }
-    return $table
+    return , $table
 }
 
 # Sizes the columns to their content (at most 420 px) once after binding. The last column takes the rest of the width.
@@ -2990,8 +3050,9 @@ function Set-DetailGridLayout {
     if ($Grid.Columns.Count -eq 0) { return }
     $hidden = $Grid.Columns['RowDetail']
     if ($null -ne $hidden) { $hidden.Visible = $false }
-    $Grid.AutoResizeColumns([System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::AllCells)
     $shown = @($Grid.Columns | Where-Object { $_.Visible })
+    $shown[-1].AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::NotSet
+    $Grid.AutoResizeColumns([System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::DisplayedCells)
     foreach ($column in $shown) {
         if ($column.Width -gt 420) { $column.Width = 420 }
     }
@@ -3159,7 +3220,10 @@ function Show-ReportWindow {
     $grid.Add_DataBindingComplete({
             try {
                 $state = $this.FindForm().Tag
-                Set-DetailGridLayout -Grid $this
+                if (-not [object]::ReferenceEquals($this.Tag, $this.DataSource)) {
+                    $this.Tag = $this.DataSource
+                    Set-DetailGridLayout -Grid $this
+                }
                 if ($state.Current -ne 'Findings') { return }
                 foreach ($gridRow in $this.Rows) {
                     switch ([string]$gridRow.Cells['Severity'].Value) {
@@ -3180,7 +3244,9 @@ function Show-ReportWindow {
             try {
                 $state = $this.FindForm().Tag
                 $text = ''
-                if ($this.SelectedRows.Count -gt 0) { $text = [string]$this.SelectedRows[0].Cells['RowDetail'].Value }
+                $row = $null
+                if ($this.SelectedRows.Count -gt 0) { $row = $this.SelectedRows[0] }
+                if ($null -ne $row -and $this.Columns.Contains('RowDetail')) { $text = [string]$row.Cells['RowDetail'].Value }
                 Set-DiagBoxText -Box $state.Box -Text $text
             }
             catch { Save-DiagError $_ }
@@ -3207,7 +3273,7 @@ function Show-ReportWindow {
     try { [void]$form.ShowDialog() }
     finally {
         $form.Dispose()
-        foreach ($entry in $tables) { $entry.Data.Dispose() }
+        foreach ($entry in $tables) { if ($entry.Data -is [System.IDisposable]) { $entry.Data.Dispose() } }
     }
 }
 
@@ -3282,7 +3348,7 @@ function New-DiagWindow {
     $verdictCard = New-DiagPanel -Parent $form -Back 'Card' -X 318 -Y 78 -W 446 -H 64
     $verdictBar = New-DiagPanel -Parent $verdictCard -Back 'Text3' -X 0 -Y 0 -W 6 -H 64
     $verdictHeadline = New-DiagLabel -Parent $verdictCard -Font 'Headline' -Back 'Card' -Fore 'Text' -X 20 -Y 8 -W 416 -H 26
-    $verdictBox = New-DiagTextBox -Parent $verdictCard -Back 'Card' -Border 'Card' -X 14 -Y 31 -W 428 -H 20
+    $verdictBox = New-DiagTextBox -Parent $verdictCard -Back 'Card' -Border 'Card' -X 14 -Y 34 -W 428 -H 20
     $verdictFrame = $verdictBox.Parent.Parent
     $stepsHeading = New-DiagLabel -Parent $form -Font 'UiSemi' -Fore 'Text' -X 318 -Y 150 -W 446 -H 20
     $stepsBox = New-DiagTextBox -Parent $form -X 318 -Y 172 -W 446 -H 180
@@ -3364,6 +3430,7 @@ function New-DiagWindow {
     $log = New-DiagTextBox -Parent $details -Font 'Mono' -Back 'Field' -Fore 'Text2' -Border 'FieldStroke' -X 384 -Y 288 -W 362 -H 76
 
     $form.CancelButton = $buttons['Close']
+    $form.ActiveControl = $buttons['Close']
     $buttons['Close'].Add_Click({ $this.FindForm().Close() })
     $buttons['Copy'].Add_Click({ Copy-DiagTicket -Ui ($this.FindForm().Tag) })
     $buttons['Toggle'].Add_Click({
@@ -3666,18 +3733,18 @@ function Update-DiagView {
 
         # The card grows with the message. The message and the steps share the column; the one that does not fit scrolls.
         $stepsText = Format-NumberedSteps $stepList
-        $messageNeed = 0
-        if ($message) { $messageNeed = (Get-DiagTextHeight -Text $message -Font $script:DiagFonts['Ui'] -Width 399) + 12 }
-        $stepsNeed = 0
-        if ($stepsText) { $stepsNeed = (Get-DiagTextHeight -Text $stepsText -Font $script:DiagFonts['Ui'] -Width 417) + 12 }
-        $space = 235
+        $messageNeed = Get-DiagBoxHeight -Text $message -Font $script:DiagFonts['Ui'] -FrameWidth 428
+        $stepsNeed = Get-DiagBoxHeight -Text $stepsText -Font $script:DiagFonts['Ui'] -FrameWidth 446
+        # Column height 274 (y 78 to 352) less the card (frame at y 34, 8 px below it); with steps also the heading and gaps (30).
+        $space = 232
         $messageHeight = $messageNeed
         if ($stepsNeed -gt 0) {
-            $space = 205
-            $messageHeight = [math]::Min($messageNeed, $space - [math]::Min($stepsNeed, [math]::Max(80, $space - $messageNeed)))
+            $space = 202
+            $reserve = [math]::Max(44, [math]::Min($stepsNeed, [math]::Max(80, $space - $messageNeed)))
+            $messageHeight = [math]::Min($messageNeed, $space - $reserve)
         }
         $messageHeight = [math]::Max(20, [math]::Min($messageHeight, $space))
-        $cardHeight = [math]::Max(64, 39 + $messageHeight)
+        $cardHeight = [math]::Max(64, 42 + $messageHeight)
         $Ui.VerdictFrame.Height = $messageHeight
         $Ui.VerdictCard.Height = $cardHeight
         $Ui.VerdictBar.Height = $cardHeight

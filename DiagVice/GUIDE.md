@@ -35,7 +35,7 @@ The verdict is one of these:
 - **Things to check** (amber). Setup is not failing, but there are warnings. The sentence is the most likely one. They are all listed under **Show details**.
 - **Setup is complete** or **No problems found** (green). Nothing was found.
 
-Grey cards are not problems: **Waiting for sign-in** means the profile is downloaded and the user has not signed in yet, and **This device is not managed** means there is nothing to diagnose. Error codes found in the event logs are only notes in the list and never decide the verdict.
+Grey cards are not problems: **Waiting for sign-in** means the profile is downloaded and the user has not signed in yet, and **This device is not managed** means there is nothing to diagnose. Error codes found in the event logs are only notes in the list and never decide the verdict by themselves. When setup failed on a device provisioned in the last 48 hours, the sentence also mentions network errors found there.
 
 **Show details** unfolds the part for second-line support below the buttons:
 
