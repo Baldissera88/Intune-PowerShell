@@ -10,7 +10,7 @@ Install: see [INSTALL.md](INSTALL.md). Supporters: see the [guide](GUIDE.md).
 
 ## Usage
 
-Window with live progress, a verdict, the steps to take and buttons for ticket text and log collection (default):
+Window with live progress, a verdict, the steps to take and buttons for ticket text and sending the logs (default):
 
 ```powershell
 powershell.exe -STA -ExecutionPolicy Bypass -File .\DiagVice.ps1
@@ -31,8 +31,9 @@ Run elevated.
 | `-Console` | Do not open the window; write everything to the console. Used automatically when the session is not interactive. |
 | `-Advanced` | Open the window with the details already shown. |
 | `-Theme` | `Vice` (default), `Light` or `Dark`. Colours of the window. Nothing is saved between runs. |
-| `-UploadUrl` | Azure Blob Storage container address with a write-only SAS. Enables "Send to support". See below. |
-| `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. |
+| `-UploadUrl` | Azure Blob Storage container address with a write-only SAS. Enables "Support upload" in Send logs. See below. |
+| `-SharePath` | Network share folder for the logs, for example `\\server\share\DiagVice`. Enables "Network share" with the path filled in. See below. |
+| `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip, and copy it to the share or upload it when one is configured. |
 | `-Days` | How far back to read event logs. Default 7. |
 | `-SkipNetwork` | Skip endpoint, TLS and time checks. |
 | `-OutputPath` | Folder for reports. Default `C:\ProgramData\DiagVice`. |
@@ -48,33 +49,44 @@ The window is built for a first-line supporter. It has the layout of the 1.3 win
   - A verdict card with a colour bar and the headline and conclusion. There are five outcomes: "Setup failed" (red), which names the failed parts of the Enrollment Status Page ("all 4 parts show an error", or the one failed step with the meaning of its error code), says what the apps the page tracks were doing when it stopped (the failed app, or how many were installed, which one was installing and how many had not started), adds a sentence when the event logs hold 10 or more network errors (for example "server name could not be resolved") and when a platform script in the device context failed (both only on a device provisioned in the last 48 hours), "A problem was found" (red), "Setup is running" (accent colour: nothing is wrong, wait), "Things to check" (amber), "Device setup is complete" (green: the device phase finished and account setup waits for the user to sign in) and "Setup is complete" or "No problems found" (green). While setup is running, "not enrolled yet" and "not domain joined yet" are not reported as problems. A device that is not managed, or that waits for sign-in, gets a grey card. Error codes seen in the event logs never decide the verdict by themselves, but network error codes are mentioned when setup failed on a newly provisioned device. When the Autopilot profile name is known, "Setup is running" and "Waiting for sign-in" name it.
   - The numbered steps under "Do this now".
 - **Progress bar and status line** across the full width. When done, the status line reads for example "12 checks done. 0 error(s), 1 warning(s), 3 note(s)."
-- **Buttons:** `Copy to ticket`, `Show details` / `Hide details`, `Collect logs`, `Save to USB`, `Send to support` (only when a valid upload address is configured), `Run again` and `Close`. `Run again` repeats all checks in the same window and writes a new report. The buttons are as wide as their text needs. The buttons that need results are disabled until the checks are done. `Esc` closes the window.
+- **Buttons:** `Copy to ticket`, `Show details` / `Hide details`, `Send logs`, `Run again` and `Close`. `Send logs` opens a small dialog, "Send logs to", where you pick the destination (see below); `Enter` sends and `Esc` cancels. `Run again` repeats all checks in the same window and writes a new report. The buttons are as wide as their text needs. The buttons that need results are disabled until the checks are done. `Esc` closes the window.
 - **Details** fold out below the buttons: the **Deployment** list (Autopilot profile, mode, join type, tenant, device name template, when the profile was downloaded, Autopilot and Entra device IDs, the account the device enrolled with, the Enrollment Status Page settings in words, the apps the page tracks, Windows version and model), all findings (severity, area, finding) with a selected row in the window colours, the message and steps of the selected finding, the log, `Open report` and `All details`. `All details` opens a window with a list of every table the tool collected on the left and the selected table on the right, one line per row. Columns fit their content (at most 420 px) and the last one takes the rest. Clipped values show in full in a tooltip, and selecting a row shows the whole row in the box under the grid. The window is resizable, opens centred on the screen of the main window, `Up` and `Down` change table and `Esc` closes it. The name of the ESP profile is not stored on the device, so the list points to Intune for it. `-Advanced` opens the window with the details already shown.
 - `Copy to ticket` puts a plain-text summary on the clipboard: tool and version, time, computer, serial number, model, OS build, verdict, setup progress, the deployment lines (profile, mode, join type, tenant, ESP settings), steps, and all errors and warnings. The same text is written to a `.txt` file next to the reports on every run.
 - **Themes:** `Vice` (default, dark with magenta accent), `Light` and `Dark`, chosen with `-Theme`. The title bar is made dark on dark themes where Windows allows it.
 
 The checks run in a second runspace (the script starts itself with `-Console -WorkerState`), so the window stays responsive while slow checks run. If the script is not running from a file, or the worker cannot start, the checks run in the window's own thread instead. Closing the window stops the checks. The endpoint test starts all TCP connections at once and then does the TLS handshakes one by one.
 
-Collecting logs, saving to USB and sending to support run the same way, in a third runspace (the script starts itself with `-JobState`). While one runs, the three buttons are disabled and the status line shows the current step and the elapsed seconds. Closing the window stops the job. If the runspace cannot be created, the work runs in the window's own thread and the window does not respond until it is done.
+Collecting logs, copying to a share or a USB drive and the upload run the same way, in a third runspace (the script starts itself with `-JobState`). While one runs, `Send logs` and `Run again` are disabled and the status line shows the current step and the elapsed seconds. Closing the window stops the job. If the runspace cannot be created, the work runs in the window's own thread and the window does not respond until it is done.
 
 ## Getting the logs off the device
 
-The window has two ways to hand over the log package (a zip with the reports, IME logs, MDM diagnostics cab, event logs and registry exports):
+`Send logs` hands over the log package (a zip with the reports, IME logs, MDM diagnostics cab, event logs and registry exports) to one of four destinations:
 
-- **Save to USB** copies the zip, the ticket text and the HTML report to a `DiagVice` folder on the first USB drive found. Needs no setup and no network.
-- **Send to support** uploads the zip to an Azure Blob Storage container. The button is only shown when an upload address is configured.
+- **Network share** copies the zip to a folder on a share, for example `\\server\share\DiagVice`. The path box is filled in from `-SharePath`, the config file or the path used earlier in the session. The first part (`\\server\share`) must exist; the folders after it are created. The path must be a UNC path of at most 240 characters without `<>"|?*:[]`, the backtick and control characters, and no folder name may be only dots, or end with a dot or a space (so no `..`).
+- **USB drive** copies the zip, the ticket text and the HTML report to a `DiagVice` folder on the first USB drive found. Needs no setup and no network.
+- **Support upload** uploads the zip to an Azure Blob Storage container. Only shown when a valid upload address is configured.
+- **Keep on this PC** builds the zip and leaves it in the output folder.
 
-The upload address is a container URL with a SAS token. It is never stored in the script. Give it with `-UploadUrl`, or put it in a `DiagVice.config.json` next to the script or in the output folder:
+The zip is built once and reused for the next destination. `Run again` makes a new one.
+
+The share is first tried with the account that runs the script. During Autopilot setup that is the local system account, which a file server usually refuses, so DiagVice then shows its own small "Sign in" window ("Sign in to \\server\share to save the logs.") with a user name and a password box. Only one sign-in is asked per click. The user name and password are used for that copy only: the share is connected for the copy and disconnected again, and nothing is written to the log, the report or the config file, or kept for a later click. If the sign-in is cancelled the log says so and names where the zip is. If Windows already has a connection to that server with another account (error 1219), the copy is tried once more with the server's IPv4 address, because Windows keeps a separate session per spelling; if that fails too, the message says to disconnect it or restart first.
+
+The upload address is a container URL with a SAS token. It is never stored in the script. Give it with `-UploadUrl`, or put it in a `DiagVice.config.json` next to the script or in the output folder. The share path works the same way with `-SharePath` or the `SharePath` key (the parameter wins, then the file next to the script, then the one in the output folder). Backslashes are doubled in JSON:
 
 ```json
-{ "UploadUrl": "https://<account>.blob.core.windows.net/<container>?sv=...&sp=c&se=...&spr=https&sig=..." }
+{
+  "UploadUrl": "https://<account>.blob.core.windows.net/<container>?sv=...&sp=c&se=...&spr=https&sig=...",
+  "SharePath": "\\\\server\\share\\DiagVice"
+}
 ```
+
+An invalid share path gives a warning in the console and a line in the log, and is then ignored. A config file that cannot be read gives a warning. A share path that only comes from the config file in the output folder fills in the dialog, but `-Console -Collect` does not copy to it automatically; use `-SharePath` or the file next to the script for that.
 
 The script refuses the address unless it is https, points at `*.blob.core.windows.net`, is signed, has not expired, and only has the permissions create, write or add. A SAS that can read, list or delete is rejected, so the address cannot be used to see what other devices uploaded. The signature is never written to the log.
 
 Recommended SAS: a private container, permission **Create** only, HTTPS only, a short expiry, and issued from a stored access policy so it can be revoked. The log package contains user names, tenant and device IDs, so only upload to storage owned by the organisation the device belongs to.
 
-With `-Console -Collect`, the zip is uploaded automatically when a valid address is configured.
+With `-Console -Collect`, the zip is uploaded automatically when a valid address is configured, and copied to the share when a valid share path is configured. There is no sign-in prompt in console mode; if the share refuses the account, a warning with the message is written.
 
 ## Language
 

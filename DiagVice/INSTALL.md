@@ -51,15 +51,18 @@ Get-InstalledScript -Name DiagVice
 powershell -STA -ExecutionPolicy Bypass -File D:\DiagVice.ps1
 ```
 
-## Optional: the Send to support button
+## Optional: the support upload and the network share
 
-The button is only shown when an upload address is configured. Put a file named `DiagVice.config.json` next to the script or in `C:\ProgramData\DiagVice`:
+The "Support upload" choice in Send logs is only shown when an upload address is configured, and the "Network share" choice has its path filled in when a share path is configured. Put a file named `DiagVice.config.json` next to the script or in `C:\ProgramData\DiagVice`. Both keys are optional; backslashes are doubled in JSON:
 
 ```json
-{ "UploadUrl": "https://<account>.blob.core.windows.net/<container>?<write-only SAS>" }
+{
+  "UploadUrl": "https://<account>.blob.core.windows.net/<container>?<write-only SAS>",
+  "SharePath": "\\\\server\\share\\DiagVice"
+}
 ```
 
-Use a storage account your organisation owns and a SAS that can only create and write. The logs contain user names, tenant and device IDs. See the [README](README.md) for the requirements.
+The same values can be given with `-UploadUrl` and `-SharePath`. Use a storage account your organisation owns and a SAS that can only create and write. The logs contain user names, tenant and device IDs. See the [README](README.md) for the requirements.
 
 ## Remove it
 
