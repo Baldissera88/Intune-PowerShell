@@ -2698,9 +2698,7 @@ function Request-DiagDarkMode {
     catch { }
 }
 
-# Dark scrollbars for a list, text box or grid on the dark themes. Edit controls use DarkMode_CFD where Windows has it,
-# everything else DarkMode_Explorer. The scrollbar controls inside a grid are themed as well.
-# Optional: every failure is ignored and the scrollbars stay light.
+# Dark scrollbars for a list, text box or grid on the dark themes. Optional: every failure is ignored.
 function Set-DiagScrollTheme {
     param($Control)
     try {
