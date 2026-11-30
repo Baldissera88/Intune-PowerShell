@@ -140,7 +140,7 @@ $script:GuidPattern = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
 
 $script:KnownErrors = @{
     '0x80180002' = 'MDM enrollment: device authentication failed'
-    '0x80180005' = 'MDM enrollment: device type or platform not supported or blocked by enrollment restriction'
+    '0x80180005' = 'MDM enrollment: the management server refused or failed the request. With Autopilot often pre-provisioning or self-deploying on a profile that does not allow it, or a stale device record'
     '0x80180013' = 'MDM enrollment: device limit reached for the user'
     '0x80180014' = 'MDM enrollment: device not allowed to enroll. Often an old Intune device record or a platform restriction'
     '0x80180018' = 'MDM enrollment: user has no valid Intune license'
