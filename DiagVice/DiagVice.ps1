@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.6.1
+.VERSION 1.7.0
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,9 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.7.0 One Send logs button opens a dialog with the destinations: network share (new, -SharePath or SharePath in
+      DiagVice.config.json; Windows asks for a sign-in when the share refuses the current account), USB drive,
+      support upload and keep on this PC. The three log buttons are gone.
 1.6.1 A failed setup is explained from the failed parts, the apps the page tracks, the network errors in the
       event logs and a failed platform script. The All details window has a list of tables, one line per row and the
       selected row in full below the grid. Dark scrollbars are requested before the first window exists.
@@ -91,7 +94,7 @@
 .PARAMETER Console
     Do not open the window; write everything to the console. The window is the default: it shows
     the setup progress as on the Enrollment Status Page, a verdict with the steps to take,
-    buttons to copy a summary to a ticket and to collect logs, and details (findings, log) that
+    buttons to copy a summary to a ticket and to send the logs, and details (findings, log) that
     fold out below. The console is also used automatically when the session is not interactive
     or the window cannot be opened.
 
@@ -102,10 +105,17 @@
     Open the window with the details already shown.
 
 .PARAMETER UploadUrl
-    Azure Blob Storage container address with a SAS token, used by "Send to support" and by
+    Azure Blob Storage container address with a SAS token, used by "Support upload" in Send logs and by
     -Console -Collect. The SAS must be write-only (permissions c, w or a; no read, list or delete),
     https and not expired, otherwise upload is disabled. Can also be set as UploadUrl in a
     DiagVice.config.json next to the script or in the output folder. Never put the address in the script.
+
+.PARAMETER SharePath
+    Network share folder for the logs, for example \\server\share\DiagVice, offered by "Network share" in
+    Send logs and used by -Console -Collect. The first part is \\server\share, the rest is created if it is
+    missing. In the window Windows asks for a user name and password when the account running the script
+    is refused; nothing is stored. Can also be set as SharePath in a DiagVice.config.json next to the
+    script or in the output folder. An invalid path is ignored with a warning.
 
 .PARAMETER Language
     Kept for compatibility. The tool is English only.
@@ -117,8 +127,8 @@
     Return the report object to the pipeline.
 
 .PARAMETER JobState
-    Internal. A synchronized hashtable passed by the window, which runs log collection, the USB copy
-    and the upload in a second runspace by starting this script with -JobState. The script then does
+    Internal. A synchronized hashtable passed by the window, which runs log collection, the USB copy,
+    the share copy and the upload in a second runspace by starting this script with -JobState. The script then does
     only the requested action, without a window and without checks, and writes its stage and result
     into the hashtable. Not meant to be used by hand.
 
@@ -147,6 +157,7 @@ param(
     [switch]$Gui,
     [switch]$Advanced,
     [string]$UploadUrl,
+    [string]$SharePath,
     [ValidateSet('auto', 'da', 'en', 'de', 'fr', 'it')][string]$Language = 'auto',
     [ValidateSet('Vice', 'Light', 'Dark')][string]$Theme = 'Vice',
     [switch]$PassThru,
@@ -157,6 +168,7 @@ param(
 $script:Findings = New-Object System.Collections.Generic.List[object]
 $script:FirstSyncValues = @{}
 $script:GuidPattern = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
+$script:LastSharePath = ''
 
 $script:KnownErrors = @{
     '0x80180002' = 'MDM enrollment: device authentication failed'
@@ -308,7 +320,9 @@ $script:Text = @{
             StepMisc = 'BitLocker and delivery'
             StepEvents = 'Event logs'
             BtnCopy = 'Copy to ticket'
-            BtnCollect = 'Collect logs'
+            BtnSendLogs = 'Send logs'
+            BtnSendConfirm = 'Send'
+            BtnCancel = 'Cancel'
             BtnOpenReport = 'Open report'
             BtnAllDetails = 'All details'
             BtnShowDetails = 'Show details'
@@ -337,8 +351,24 @@ $script:Text = @{
             LogCollectFailed = 'Collection failed: {0}'
             LogCopied = 'The summary was copied to the clipboard.'
             LogCopyFailed = 'Could not copy to the clipboard: {0}'
-            BtnUsb = 'Save to USB'
-            BtnSend = 'Send to support'
+            SendDialogTitle = 'Send logs to'
+            SendOptionShare = 'Network share'
+            SendOptionShareExample = 'Example: \\server\share\DiagVice'
+            SendOptionUsb = 'USB drive'
+            SendOptionUpload = 'Support upload ({0})'
+            SendOptionKeep = 'Keep on this PC ({0})'
+            SharePathFormat = 'Enter a path that starts with \\server\share.'
+            SharePathChars = 'The path contains characters that are not allowed.'
+            SharePathLong = 'The path is longer than 240 characters.'
+            SharePathDots = 'The path must not contain .. parts.'
+            ShareSignInPrompt = 'Sign in to {0} to save the logs.'
+            ShareConnectionExists = 'Windows already has a connection to this server with another account. Disconnect it or restart, then try again.'
+            LogSharing = 'Saving the logs to {0}...'
+            LogShareSaved = 'Logs saved to {0}'
+            LogShareFailed = 'Could not save to the share: {0}'
+            LogShareNeedSignIn = 'The share asked for a sign-in: {0}'
+            LogShareCancelled = 'Sign-in was cancelled. The logs are still in {0}.'
+            LogShareRejected = 'The share path is ignored: {0}'
             LogUsbNone = 'No USB drive found. Insert a USB drive and try again.'
             LogUsbSaved = 'Saved to USB: {0}'
             LogUsbFailed = 'Could not save to USB: {0}'
@@ -2950,6 +2980,21 @@ function New-DiagButton {
     return $button
 }
 
+function New-DiagRadio {
+    param($Parent, [int]$X, [int]$Y, [int]$W, [string]$Text)
+    $radio = New-Object System.Windows.Forms.RadioButton
+    $radio.AutoSize = $false
+    $radio.AutoEllipsis = $true
+    $radio.UseMnemonic = $false
+    $radio.Font = $script:DiagFonts['Ui']
+    $radio.BackColor = $script:Palette['Bg']
+    $radio.ForeColor = $script:Palette['Text']
+    $radio.Text = $Text
+    $radio.SetBounds($X, $Y, $W, 24)
+    [void]$Parent.Controls.Add($radio)
+    return $radio
+}
+
 # Text of a table cell: arrays are joined, empty values are empty.
 function ConvertTo-CellText {
     param($Value)
@@ -3280,6 +3325,106 @@ function Show-ReportWindow {
     }
 }
 
+# Asks where the logs go. Returns @{ Action; SharePath } with Action Share, Usb, Send or Collect, or $null when cancelled.
+function Show-SendDialog {
+    param($Owner, [string]$SharePath, [string]$UploadTarget, [string]$OutputPath)
+    $palette = $script:Palette
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = Get-UiText 'SendDialogTitle'
+    $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.StartPosition = 'CenterParent'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ShowInTaskbar = $false
+    $form.TopMost = $true
+    $form.Font = $script:DiagFonts['Ui']
+    $form.BackColor = $palette['Bg']
+
+    $share = New-DiagRadio -Parent $form -X 20 -Y 16 -W 420 -Text (Get-UiText 'SendOptionShare')
+    $pathFrame = New-DiagPanel -Parent $form -Back 'FieldStroke' -X 44 -Y 44 -W 396 -H 28
+    $pathFrame.Padding = New-Object System.Windows.Forms.Padding(1)
+    $pathInner = New-DiagPanel -Parent $pathFrame -Back 'Field'
+    $pathInner.Dock = 'Fill'
+    $pathInner.Padding = New-Object System.Windows.Forms.Padding(6, 4, 6, 0)
+    $pathBox = New-Object System.Windows.Forms.TextBox
+    $pathBox.BorderStyle = 'None'
+    $pathBox.Font = $script:DiagFonts['Ui']
+    $pathBox.BackColor = $palette['Field']
+    $pathBox.ForeColor = $palette['Text']
+    $pathBox.Dock = 'Fill'
+    $pathBox.Text = $SharePath
+    Add-DiagThemeHook -Control $pathBox
+    [void]$pathInner.Controls.Add($pathBox)
+    [void](New-DiagLabel -Parent $form -Fore 'Text3' -X 44 -Y 76 -W 396 -H 20 -Text (Get-UiText 'SendOptionShareExample'))
+
+    $y = 104
+    $usb = New-DiagRadio -Parent $form -X 20 -Y $y -W 420 -Text (Get-UiText 'SendOptionUsb')
+    $y += 28
+    $upload = $null
+    if ($UploadTarget) {
+        $upload = New-DiagRadio -Parent $form -X 20 -Y $y -W 420 -Text ((Get-UiText 'SendOptionUpload') -f $UploadTarget)
+        $y += 28
+    }
+    [void](New-DiagRadio -Parent $form -X 20 -Y $y -W 420 -Text ((Get-UiText 'SendOptionKeep') -f $OutputPath))
+    $y += 32
+    $errorLabel = New-DiagLabel -Parent $form -Fore 'ErrFg' -X 20 -Y $y -W 420 -H 22
+    $y += 34
+    $sendButton = New-DiagButton -Parent $form -X 232 -Y $y -W 100 -H 32 -Primary
+    $sendButton.Text = Get-UiText 'BtnSendConfirm'
+    $cancelButton = New-DiagButton -Parent $form -X 340 -Y $y -W 100 -H 32
+    $cancelButton.Text = Get-UiText 'BtnCancel'
+    $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.ClientSize = New-Object System.Drawing.Size(460, ($y + 48))
+    $form.AcceptButton = $sendButton
+    $form.CancelButton = $cancelButton
+
+    if ($SharePath) { $share.Checked = $true }
+    elseif ($null -ne $upload) { $upload.Checked = $true }
+    else { $usb.Checked = $true }
+    $pathBox.Enabled = $share.Checked
+    if ($share.Checked) { $form.ActiveControl = $pathBox }
+
+    $form.Tag = @{ Result = $null; Share = $share; Usb = $usb; Upload = $upload; PathBox = $pathBox; ErrorLabel = $errorLabel }
+
+    $share.Add_CheckedChanged({
+            try { $this.FindForm().Tag.PathBox.Enabled = $this.Checked }
+            catch { Save-DiagError $_ }
+        })
+    $pathBox.Add_TextChanged({
+            try { $this.FindForm().Tag.ErrorLabel.Text = '' }
+            catch { Save-DiagError $_ }
+        })
+    $sendButton.Add_Click({
+            try {
+                $state = $this.FindForm().Tag
+                if ($state.Share.Checked) {
+                    $check = Test-SharePath -Path $state.PathBox.Text
+                    if (-not $check.Ok) {
+                        $state.ErrorLabel.Text = Get-UiText $check.Reason
+                        [void]$state.PathBox.Focus()
+                        return
+                    }
+                    $state.Result = @{ Action = 'Share'; SharePath = $check.Path }
+                }
+                elseif ($state.Usb.Checked) { $state.Result = @{ Action = 'Usb'; SharePath = '' } }
+                elseif ($null -ne $state.Upload -and $state.Upload.Checked) { $state.Result = @{ Action = 'Send'; SharePath = '' } }
+                else { $state.Result = @{ Action = 'Collect'; SharePath = '' } }
+                $this.FindForm().DialogResult = [System.Windows.Forms.DialogResult]::OK
+            }
+            catch { Save-DiagError $_ }
+        })
+
+    $choice = $null
+    [void]$form.Handle
+    Set-DiagTitleBar -Form $form -Dark ([bool]$palette['IsDark'])
+    try {
+        if ($form.ShowDialog($Owner) -eq [System.Windows.Forms.DialogResult]::OK) { $choice = $form.Tag.Result }
+    }
+    finally { $form.Dispose() }
+    return $choice
+}
+
 function Get-VerdictKey {
     param($Verdict)
     switch ($Verdict.Tone) {
@@ -3364,17 +3509,13 @@ function New-DiagWindow {
 
     # Buttons, placed by Set-DiagButtonLayout
     $buttons = @{}
-    foreach ($key in 'Copy', 'Toggle', 'Collect', 'Usb', 'Send', 'Rerun', 'Close') {
+    foreach ($key in 'Copy', 'Toggle', 'SendLogs', 'Rerun', 'Close') {
         $buttons[$key] = New-DiagButton -Parent $form -X 16 -Y 402 -W 100 -H 32 -Primary:($key -eq 'Copy')
     }
-    foreach ($key in 'Copy', 'Collect', 'Usb', 'Send', 'Rerun') { $buttons[$key].Enabled = $false }
-    $buttons['Send'].Visible = $false
-    foreach ($key in 'Collect', 'Usb', 'Send') { $buttons[$key].Tag = @{ Action = $key } }
+    foreach ($key in 'Copy', 'SendLogs', 'Rerun') { $buttons[$key].Enabled = $false }
     $buttons['Copy'].Text = Get-UiText 'BtnCopy'
     $buttons['Toggle'].Text = Get-UiText 'BtnShowDetails'
-    $buttons['Collect'].Text = Get-UiText 'BtnCollect'
-    $buttons['Usb'].Text = Get-UiText 'BtnUsb'
-    $buttons['Send'].Text = Get-UiText 'BtnSend'
+    $buttons['SendLogs'].Text = Get-UiText 'BtnSendLogs'
     $buttons['Rerun'].Text = Get-UiText 'BtnRerun'
     $buttons['Close'].Text = Get-UiText 'BtnClose'
 
@@ -3440,9 +3581,10 @@ function New-DiagWindow {
             $state = $this.FindForm().Tag
             Set-DiagDetails -Ui $state -Visible (-not $state.DetailsVisible)
         })
-    foreach ($key in 'Collect', 'Usb', 'Send') {
-        $buttons[$key].Add_Click({ Start-DiagJob -Ui ($this.FindForm().Tag) -Action ([string]$this.Tag['Action']) })
-    }
+    $buttons['SendLogs'].Add_Click({
+            try { Start-DiagSend -Ui ($this.FindForm().Tag) }
+            catch { Save-DiagError $_ }
+        })
     $buttons['Rerun'].Add_Click({ Start-DiagRerun -Ui ($this.FindForm().Tag) })
     $buttons['OpenReport'].Add_Click({
             $state = $this.FindForm().Tag
@@ -3486,7 +3628,7 @@ function New-DiagWindow {
 
     $window = @{
         Form = $form; Computer = $Computer; Serial = $Serial
-        SubLabel = $subLabel; Buttons = $buttons; SendVisible = $false
+        SubLabel = $subLabel; Buttons = $buttons; SharePath = ''
         StepKeys = $StepKeys; Tip = (New-Object System.Windows.Forms.ToolTip); RowImages = $rowImages
         StepStates = [string[]](@('pending') * @($StepKeys).Count); StepCounts = [int[]](@(0) * @($StepKeys).Count); ActiveIndex = -1
         GroupRows = $groupRows; StepRows = $stepRows; Pending = (Get-SetupProgress -Values $null); Progress = $null
@@ -3515,9 +3657,7 @@ function New-DiagWindow {
 # Each button is as wide as its text needs, and the leftover width of the 748 px row is shared equally.
 function Set-DiagButtonLayout {
     param($Ui)
-    $keys = @('Copy', 'Toggle', 'Collect', 'Usb')
-    if ($Ui.SendVisible) { $keys += 'Send' }
-    $keys += 'Rerun', 'Close'
+    $keys = @('Copy', 'Toggle', 'SendLogs', 'Rerun', 'Close')
     $gap = 8
     $widths = @()
     $total = 0
@@ -3918,17 +4058,12 @@ function Show-DiagResults {
     $Ui.Buttons['OpenReport'].Enabled = [bool]$reportExists
     $Ui.Buttons['AllDetails'].Enabled = $true
     $Ui.Buttons['Copy'].Enabled = $true
-    $Ui.Buttons['Collect'].Enabled = $true
-    $Ui.Buttons['Usb'].Enabled = $true
+    $Ui.Buttons['SendLogs'].Enabled = $true
     $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
     $Ui.UploadCheck = $UploadCheck
     if ($UploadCheck -and $UploadCheck.Ok) {
         $Ui.UploadUrl = $UploadAddress
         $Ui.UploadTarget = $UploadCheck.Target
-        $Ui.SendVisible = $true
-        $Ui.Buttons['Send'].Visible = $true
-        $Ui.Buttons['Send'].Enabled = $true
-        Set-DiagButtonLayout -Ui $Ui
     }
     elseif ($UploadCheck) {
         Add-DiagLog $Ui ((Get-UiText 'LogUploadRejected') -f (Get-UiText $UploadCheck.Reason))
@@ -3940,7 +4075,7 @@ function Show-DiagResults {
 function Start-DiagRerun {
     param($Ui)
     if ($Ui.Form.IsDisposed -or -not $Ui.Done -or $null -ne $Ui.Worker -or $null -ne $Ui.Job -or -not $Ui.WorkerParameters) { return }
-    foreach ($key in 'Copy', 'Collect', 'Usb', 'Send', 'Rerun', 'OpenReport', 'AllDetails') { $Ui.Buttons[$key].Enabled = $false }
+    foreach ($key in 'Copy', 'SendLogs', 'Rerun', 'OpenReport', 'AllDetails') { $Ui.Buttons[$key].Enabled = $false }
     $Ui.PrevStates = $Ui.StepStates.Clone()
     $Ui.Done = $false
     $Ui.Rerun = $true
@@ -3977,10 +4112,8 @@ function Complete-DiagRerun {
         for ($i = 0; $i -lt $Ui.StepStates.Length; $i++) { $Ui.StepStates[$i] = $Ui.PrevStates[$i] }
         $Ui.Done = $true
         Update-DiagView -Ui $Ui
-        foreach ($key in 'Copy', 'Usb', 'AllDetails', 'Rerun') { $Ui.Buttons[$key].Enabled = $true }
+        foreach ($key in 'Copy', 'SendLogs', 'AllDetails', 'Rerun') { $Ui.Buttons[$key].Enabled = $true }
         $Ui.Buttons['OpenReport'].Enabled = [bool]($Ui.HtmlPath -and (Test-Path -LiteralPath $Ui.HtmlPath))
-        $Ui.Buttons['Collect'].Enabled = (-not $Ui.ZipPath)
-        if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
     }
     catch {
         try { Add-DiagLog $Ui ([string]$_.Exception.Message) -NoDoEvents } catch { }
@@ -4071,6 +4204,89 @@ function Send-DiagUpload {
     return $name
 }
 
+# Checks a network share path. Returns Ok, a Ui text key in Reason, the normalised Path, the Root (\\server\share) and the SubPath.
+function Test-SharePath {
+    param([string]$Path)
+    $result = @{ Ok = $false; Reason = 'SharePathFormat'; Path = ''; Root = ''; SubPath = '' }
+    $text = ([string]$Path).Trim().Trim([char]34, [char]39).Trim().Replace('/', '\')
+    if ($text.EndsWith('\')) { $text = $text.Substring(0, $text.Length - 1) }
+    if ($text -match '^\\\\[?.]\\') { return $result }
+    if (-not ($text -match '^\\\\([^\\]+)\\([^\\]+)((?:\\[^\\]+)*)$')) { return $result }
+    $root = '\\' + $Matches[1] + '\' + $Matches[2]
+    $subPath = $Matches[3]
+    if ($text -match '[<>"|?*:\x00-\x1F]') {
+        $result.Reason = 'SharePathChars'
+        return $result
+    }
+    if ($text.Length -gt 240) {
+        $result.Reason = 'SharePathLong'
+        return $result
+    }
+    if (@($text.Split('\')) -contains '..') {
+        $result.Reason = 'SharePathDots'
+        return $result
+    }
+    $result.Ok = $true
+    $result.Reason = ''
+    $result.Path = $text
+    $result.Root = $root
+    $result.SubPath = $subPath
+    return $result
+}
+
+# The Win32 error code behind an exception, 0 when there is none.
+function Get-ShareErrorCode {
+    param($Exception)
+    for ($ex = $Exception; $null -ne $ex; $ex = $ex.InnerException) {
+        if ($ex -is [System.ComponentModel.Win32Exception]) { return [int]$ex.NativeErrorCode }
+        $hresult = [int]$ex.HResult
+        if ((($hresult -shr 16) -band 0x1FFF) -eq 7) { return ($hresult -band 0xFFFF) }
+    }
+    return 0
+}
+
+# True when the share refused the account: access denied, wrong password, logon failure or a connection with other credentials.
+function Test-ShareAccessError {
+    param($Exception)
+    for ($ex = $Exception; $null -ne $ex; $ex = $ex.InnerException) {
+        if ($ex -is [System.UnauthorizedAccessException]) { return $true }
+    }
+    if ((Get-ShareErrorCode -Exception $Exception) -in 5, 86, 1219, 1326, 1327, 1330, 1331, 1385, 2202) { return $true }
+    return ([string]$Exception.Message -match 'access is denied|logon failure|user name or password|network password|multiple connections')
+}
+
+# Copies the zip into the share folder and returns the full file path. With a credential the share root is
+# mapped to a temporary drive for the copy only, and the drive is always removed again.
+function Copy-DiagToShare {
+    param([string]$ZipPath, [string]$SharePath, $Credential)
+    $check = Test-SharePath -Path $SharePath
+    if (-not $check.Ok) { throw (Get-UiText $check.Reason) }
+    $name = Split-Path $ZipPath -Leaf
+    $base = $check.Root
+    $drive = ''
+    try {
+        if ($Credential) {
+            $drive = 'DiagVice' + (Get-Random -Minimum 1000 -Maximum 9999)
+            try { [void](New-PSDrive -Name $drive -PSProvider FileSystem -Root $check.Root -Credential $Credential -ErrorAction Stop) }
+            catch {
+                $drive = ''
+                if ((Get-ShareErrorCode -Exception $_.Exception) -eq 1219 -or [string]$_.Exception.Message -match 'multiple connections') {
+                    throw (Get-UiText 'ShareConnectionExists')
+                }
+                throw
+            }
+            $base = $drive + ':'
+        }
+        $folder = $base + $check.SubPath
+        if ($check.SubPath) { [void](New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop) }
+        Copy-Item -LiteralPath $ZipPath -Destination ($folder + '\') -Force -ErrorAction Stop
+    }
+    finally {
+        if ($drive) { Remove-PSDrive -Name $drive -Force -ErrorAction SilentlyContinue }
+    }
+    return ('{0}{1}\{2}' -f $check.Root, $check.SubPath, $name)
+}
+
 function Copy-DiagToUsb {
     param([string[]]$Files)
     $letters = @()
@@ -4108,15 +4324,29 @@ function New-DiagZip {
     return $zip
 }
 
-# Performs Collect, Usb or Send. Runs in the job runspace (this script with -JobState), or in the
+# Performs Collect, Usb, Share or Send. Runs in the job runspace (this script with -JobState), or in the
 # window thread when no runspace could be created. Never throws; the outcome is written to the state.
+# A share that refuses the account ends with NeedCredential, and the window asks for a sign-in.
 function Invoke-DiagJob {
     param([hashtable]$Job)
+    # The credential is used by this call only and leaves the shared state at once.
+    $credential = $Job['Credential']
+    $Job.Remove('Credential')
     try {
         $zip = @(New-DiagZip -Job $Job) | Select-Object -Last 1
         if ($Job['Action'] -eq 'Usb') {
             $Job['Stage'] = Get-UiText 'JobUsb'
             $Job['Result'] = [string](Copy-DiagToUsb -Files @($zip, $Job['TxtPath'], $Job['HtmlPath']))
+        }
+        elseif ($Job['Action'] -eq 'Share') {
+            $Job['Stage'] = (Get-UiText 'LogSharing') -f $Job['SharePath']
+            try { $Job['Result'] = [string](Copy-DiagToShare -ZipPath $zip -SharePath $Job['SharePath'] -Credential $credential) }
+            catch {
+                if ($credential -or -not (Test-ShareAccessError -Exception $_.Exception)) { throw }
+                $Job['Result'] = ''
+                $Job['AccessError'] = [string]$_.Exception.Message
+                $Job['NeedCredential'] = $true
+            }
         }
         elseif ($Job['Action'] -eq 'Send') {
             $Job['Stage'] = (Get-UiText 'LogSending') -f $Job['UploadTarget']
@@ -4127,8 +4357,33 @@ function Invoke-DiagJob {
     $Job['Done'] = $true
 }
 
+# Asks where the logs go and starts that job.
+function Start-DiagSend {
+    param($Ui)
+    if ($Ui.Form.IsDisposed -or $null -ne $Ui.Job) { return }
+    $path = [string]$script:LastSharePath
+    if (-not $path) { $path = [string]$Ui.SharePath }
+    $target = ''
+    if ($Ui.UploadUrl) { $target = [string]$Ui.UploadTarget }
+    $choice = Show-SendDialog -Owner $Ui.Form -SharePath $path -UploadTarget $target -OutputPath ([string]$Ui.OutputPath)
+    if ($null -eq $choice) { return }
+    if ($choice.Action -eq 'Share') { $script:LastSharePath = $choice.SharePath }
+    Start-DiagJob -Ui $Ui -Action $choice.Action -SharePath $choice.SharePath
+}
+
+# The standard Windows sign-in dialog for a share. Returns a credential, or nothing when it was cancelled.
+function Request-DiagCredential {
+    param($Ui, [string]$Root)
+    $credential = $null
+    $Ui.Form.TopMost = $false
+    try { $credential = $Host.UI.PromptForCredential('DiagVice', ((Get-UiText 'ShareSignInPrompt') -f $Root), '', '') }
+    catch { $credential = $null }
+    finally { if (-not $Ui.Form.IsDisposed) { $Ui.Form.TopMost = $true } }
+    return $credential
+}
+
 function Start-DiagJob {
-    param($Ui, [string]$Action)
+    param($Ui, [string]$Action, [string]$SharePath = '', $Credential = $null)
     if ($Ui.Form.IsDisposed -or $null -ne $Ui.Job) { return }
     if ($Action -eq 'Send') {
         if (-not $Ui.UploadUrl) { return }
@@ -4138,7 +4393,7 @@ function Start-DiagJob {
             return
         }
     }
-    foreach ($key in 'Collect', 'Usb', 'Send', 'Rerun') { $Ui.Buttons[$key].Enabled = $false }
+    foreach ($key in 'SendLogs', 'Rerun') { $Ui.Buttons[$key].Enabled = $false }
     $stage = ''
     if (-not ($Ui.ZipPath -and (Test-Path -LiteralPath $Ui.ZipPath))) {
         $stage = Get-UiText 'LogCollecting'
@@ -4148,6 +4403,7 @@ function Start-DiagJob {
             Action = $Action; OutputPath = [string]$Ui.OutputPath; BaseName = [string]$Ui.BaseName
             JsonPath = [string]$Ui.JsonPath; HtmlPath = [string]$Ui.HtmlPath; TxtPath = [string]$Ui.TxtPath
             ZipPath = [string]$Ui.ZipPath; UploadUrl = [string]$Ui.UploadUrl; UploadTarget = [string]$Ui.UploadTarget
+            SharePath = $SharePath; Credential = $Credential; NeedCredential = $false; AccessError = ''
             Stage = ''; Done = $false; Error = ''; Result = ''
         })
     $run = $null
@@ -4204,16 +4460,14 @@ function Update-DiagJob {
         try {
             Stop-DiagRunspace -Ui $Ui -Name 'Job'
             Add-DiagLog $Ui ([string]$_.Exception.Message) -NoDoEvents
-            $Ui.Buttons['Collect'].Enabled = (-not $Ui.ZipPath)
-            $Ui.Buttons['Usb'].Enabled = $true
-            if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
+            $Ui.Buttons['SendLogs'].Enabled = $true
             $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
         }
         catch { }
     }
 }
 
-# Shows the outcome of a job in the log and enables the buttons again.
+# Shows the outcome of a job in the log and enables the buttons again. A share that needs a sign-in is tried once more with the credential.
 function Complete-DiagJob {
     param($Ui, [string]$Action, $Sync)
     if ($Ui.Form.IsDisposed) { return }
@@ -4234,14 +4488,27 @@ function Complete-DiagJob {
             elseif ($result) { Add-DiagLog $Ui ((Get-UiText 'LogUsbSaved') -f $result) -NoDoEvents }
             else { Add-DiagLog $Ui (Get-UiText 'LogUsbNone') -NoDoEvents }
         }
+        'Share' {
+            if ($failure) { Add-DiagLog $Ui ((Get-UiText 'LogShareFailed') -f $failure) -NoDoEvents }
+            elseif ($Sync['NeedCredential']) {
+                Add-DiagLog $Ui ((Get-UiText 'LogShareNeedSignIn') -f $Sync['AccessError']) -NoDoEvents
+                $shareTarget = [string]$Sync['SharePath']
+                $credential = Request-DiagCredential -Ui $Ui -Root ([string](Test-SharePath -Path $shareTarget).Root)
+                if ($Ui.Form.IsDisposed) { return }
+                if ($credential) {
+                    Start-DiagJob -Ui $Ui -Action 'Share' -SharePath $shareTarget -Credential $credential
+                    return
+                }
+                Add-DiagLog $Ui ((Get-UiText 'LogShareCancelled') -f $Ui.ZipPath) -NoDoEvents
+            }
+            else { Add-DiagLog $Ui ((Get-UiText 'LogShareSaved') -f $result) -NoDoEvents }
+        }
         'Send' {
             if ($failure) { Add-DiagLog $Ui ((Get-UiText 'LogSendFailed') -f $failure) -NoDoEvents }
             else { Add-DiagLog $Ui ((Get-UiText 'LogSent') -f $result) -NoDoEvents }
         }
     }
-    $Ui.Buttons['Collect'].Enabled = (-not $Ui.ZipPath)
-    $Ui.Buttons['Usb'].Enabled = $true
-    if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
+    $Ui.Buttons['SendLogs'].Enabled = $true
     $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
     Update-DiagStatus -Ui $Ui
     Show-DiagPaintError -Ui $Ui
@@ -4261,7 +4528,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.6.1'
+$ScriptVersion = '1.7.0'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
@@ -4275,20 +4542,31 @@ if ($JobState) {
     return
 }
 
-# The upload address is never stored in the script: parameter first, then a config file.
+# The upload address and the share path are never stored in the script: parameter first, then a config file.
 $uploadAddress = $UploadUrl
+$shareAddress = $SharePath
 $configPaths = @()
 if ($PSScriptRoot) { $configPaths += Join-Path $PSScriptRoot 'DiagVice.config.json' }
 $configPaths += Join-Path $OutputPath 'DiagVice.config.json'
 foreach ($configPath in $configPaths) {
-    if (-not $uploadAddress -and (Test-Path $configPath)) {
-        try { $uploadAddress = [string](Get-Content $configPath -Raw -ErrorAction Stop | ConvertFrom-Json).UploadUrl } catch { }
+    if ($uploadAddress -and $shareAddress) { break }
+    if (-not (Test-Path $configPath)) { continue }
+    try {
+        $config = Get-Content $configPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        if (-not $uploadAddress) { $uploadAddress = [string]$config.UploadUrl }
+        if (-not $shareAddress) { $shareAddress = [string]$config.SharePath }
     }
+    catch { }
 }
 $uploadCheck = $null
 if ($uploadAddress) {
     $uploadCheck = Test-UploadUrl -Url $uploadAddress
     if (-not $uploadCheck.Ok) { Write-Warning ((Get-UiText 'LogUploadRejected') -f (Get-UiText $uploadCheck.Reason)) }
+}
+$shareCheck = $null
+if ($shareAddress) {
+    $shareCheck = Test-SharePath -Path $shareAddress
+    if (-not $shareCheck.Ok) { Write-Warning ((Get-UiText 'LogShareRejected') -f (Get-UiText $shareCheck.Reason)) }
 }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -4410,6 +4688,10 @@ if (-not $Console -and -not $WorkerState -and [Environment]::UserInteractive) {
         Write-Warning "Could not open the window, continuing in the console: $($_.Exception.Message)"
         $ui = $null
     }
+}
+if ($ui -and $shareCheck) {
+    if ($shareCheck.Ok) { $ui.SharePath = $shareCheck.Path }
+    else { Add-DiagLog $ui ((Get-UiText 'LogShareRejected') -f (Get-UiText $shareCheck.Reason)) -NoDoEvents }
 }
 
 # Window mode: the checks run in a second runspace (this script with -WorkerState) so the window never freezes.
@@ -4588,6 +4870,10 @@ if ($runInThread) {
                     Write-Host ((Get-UiText 'LogSent') -f $sentName)
                 }
                 catch { Write-Warning ((Get-UiText 'LogSendFailed') -f (Hide-UploadSecret $_.Exception.Message)) }
+            }
+            if ($shareCheck -and $shareCheck.Ok) {
+                try { Write-Host ((Get-UiText 'LogShareSaved') -f (Copy-DiagToShare -ZipPath $zipPath -SharePath $shareCheck.Path)) }
+                catch { Write-Warning ((Get-UiText 'LogShareFailed') -f $_.Exception.Message) }
             }
         }
     }

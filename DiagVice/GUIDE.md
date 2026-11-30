@@ -51,10 +51,15 @@ Grey cards are not problems: **Waiting for sign-in** means the profile is downlo
 If the steps do not solve it, send the result to second-line support in one of these ways.
 
 1. **Copy to ticket** copies a short summary to the clipboard: device, profile, mode, join type, tenant, ESP settings, verdict, setup progress, steps and all errors and warnings. Paste it into the ticket. This is enough for most cases.
-2. **Save to USB** collects the full log package and copies it to a `DiagVice` folder on a USB drive. Insert the drive first.
-3. **Send to support** uploads the same log package. The button is only there when your organisation has set up an upload address.
+2. **Send logs** collects the full log package and sends it where you choose. A small window asks "Send logs to":
+   - **Network share** copies the package to a folder on a file server. The path is often filled in already; if not, type it, for example `\\server\share\DiagVice`. Windows may ask for a user name and password for the share. Use your own account or the one your organisation tells you to use. The name and password are only used for this one copy. Nothing is stored or written to the log.
+   - **USB drive** copies the package to a `DiagVice` folder on a USB drive. Insert the drive first.
+   - **Support upload** uploads the package. It is only in the list when your organisation has set up an upload address.
+   - **Keep on this PC** only builds the package and leaves it in `C:\ProgramData\DiagVice`, so you can copy it yourself.
 
-Collecting the log package takes a minute or two. The window keeps responding, the three buttons are greyed out until it is done, and the status line shows what it is doing and for how many seconds. Do not close the window meanwhile, because that stops the collection. The log shows when it is done.
+   Press **Send** (or **Enter**), or **Cancel** (or **Esc**). If the path is wrong the window tells you and stays open. If you cancel the Windows sign-in, the log says where the package is.
+
+Collecting the log package takes a minute or two. The window keeps responding, **Send logs** and **Run again** are greyed out until it is done, and the status line shows what it is doing and for how many seconds. Do not close the window meanwhile, because that stops the collection. The log shows when it is done.
 
 ## Where the files are
 
