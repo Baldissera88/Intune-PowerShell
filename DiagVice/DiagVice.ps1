@@ -2670,15 +2670,15 @@ function Show-DiagPaintError {
 # The uxtheme and user32 calls for dark scrollbars, compiled once. Returns $false when that is not possible.
 function Initialize-DiagTheme {
     if ($script:ThemeUnavailable) { return $false }
-    if ($null -ne ('DiagViceNative.Theme161' -as [type])) { return $true }
+    if ($null -ne ('DiagViceNative.Theme162' -as [type])) { return $true }
     $members = @(
-        '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, string idList);'
+        '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, System.IntPtr idList);'
         '[System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#133")] public static extern bool AllowDarkModeForWindow(System.IntPtr hwnd, bool allow);'
         '[System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#135")] public static extern int SetPreferredAppMode(int mode);'
         '[System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#136")] public static extern void FlushMenuThemes();'
         '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr hwnd, int msg, System.IntPtr wParam, System.IntPtr lParam);'
     )
-    try { Add-Type -Namespace DiagViceNative -Name Theme161 -ErrorAction Stop -MemberDefinition ($members -join "`n") }
+    try { Add-Type -Namespace DiagViceNative -Name Theme162 -ErrorAction Stop -MemberDefinition ($members -join "`n") }
     catch {
         $script:ThemeUnavailable = $true
         return $false
@@ -2692,8 +2692,8 @@ function Request-DiagDarkMode {
     try {
         if (-not [bool]$script:Palette['IsDark'] -or $script:DarkModeRequested -or -not (Initialize-DiagTheme)) { return }
         $script:DarkModeRequested = $true
-        [void][DiagViceNative.Theme161]::SetPreferredAppMode(2)
-        [DiagViceNative.Theme161]::FlushMenuThemes()
+        [void][DiagViceNative.Theme162]::SetPreferredAppMode(2)
+        [DiagViceNative.Theme162]::FlushMenuThemes()
     }
     catch { }
 }
@@ -2707,14 +2707,15 @@ function Set-DiagScrollTheme {
         if (-not [bool]$script:Palette['IsDark'] -or $null -eq $Control -or $Control.IsDisposed -or -not $Control.IsHandleCreated) { return }
         if (-not (Initialize-DiagTheme)) { return }
         $handle = $Control.Handle
-        try { [void][DiagViceNative.Theme161]::AllowDarkModeForWindow($handle, $true) }
+        try { [void][DiagViceNative.Theme162]::AllowDarkModeForWindow($handle, $true) }
         catch { }
         # DarkMode_CFD for edit controls exists from Windows 10 1903 (build 18362).
         $class = 'DarkMode_Explorer'
         if ($Control -is [System.Windows.Forms.TextBoxBase] -and [Environment]::OSVersion.Version.Build -ge 18362) { $class = 'DarkMode_CFD' }
-        [void][DiagViceNative.Theme161]::SetWindowTheme($handle, $class, $null)
+        # The id list must be a real NULL. PowerShell turns $null into an empty string for a string parameter.
+        [void][DiagViceNative.Theme162]::SetWindowTheme($handle, $class, [System.IntPtr]::Zero)
         # WM_THEMECHANGED
-        [void][DiagViceNative.Theme161]::SendMessage($handle, 0x031A, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+        [void][DiagViceNative.Theme162]::SendMessage($handle, 0x031A, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
         foreach ($child in @($Control.Controls)) {
             if ($child -is [System.Windows.Forms.ScrollBar]) { Set-DiagScrollTheme -Control $child }
         }
