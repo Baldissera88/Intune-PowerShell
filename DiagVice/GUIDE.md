@@ -28,7 +28,7 @@ The main window is all you normally need.
 
 The verdict is one of these:
 
-- **Setup failed** (red). A step of the Enrollment Status Page failed. The sentence names the group, the step and the error code with its meaning. Follow the steps.
+- **Setup failed** (red). A step of the Enrollment Status Page failed. The sentence names the group and the failed parts (or the step and the error code with its meaning) and says what the apps were doing when the page stopped: the failed app, or how many apps were installed, which one was installing and how many had not started. It also tells when the event logs hold many network errors, and when a platform script failed. Follow the steps.
 - **A problem was found** (red). Something is wrong that is not a failed setup step, for example no Intune enrollment or an expired certificate. Follow the steps.
 - **Setup is running** (accent colour). Nothing is wrong so far. The sentence says which step is running, and the profile name when it is known. Wait, and press **Run again** to follow it. A device that is not enrolled or joined yet is normal at this point and is not reported as a problem. If nothing has moved after 30 minutes, hand the case over.
 - **Device setup is complete** (green). The device phase finished. Account setup runs when the user signs in, unless the Enrollment Status Page profile turns it off. Nothing to do yet.
@@ -42,7 +42,7 @@ Grey cards are not problems: **Waiting for sign-in** means the profile is downlo
 - **Deployment**: which Autopilot profile and mode the device got, join type, tenant, device name template, the Enrollment Status Page settings in words, the apps the page tracks, Windows version and model. The name of the ESP profile is not stored on the device; look it up in Intune.
 - The list of everything that was found. Select a line to see its message and steps.
 - The log of what the tool did.
-- **Open report** opens the HTML report, and **All details** opens every table the tool collected.
+- **Open report** opens the HTML report, and **All details** opens every table the tool collected: pick a table in the list on the left. Select a row to read it in full in the box under the grid, and hold the mouse over a clipped cell to see all of it. **Esc** closes it.
 
 **Run again** repeats all checks in the same window, for example after you have followed the steps or waited for an installation. Each run writes a new report.
 

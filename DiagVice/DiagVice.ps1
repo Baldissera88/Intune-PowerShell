@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.6.0
+.VERSION 1.6.1
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,9 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.6.1 A failed setup is explained from the failed parts, the apps the page tracks, the network errors in the
+      event logs and a failed platform script. All details has a list of tables, one line per row and the
+      selected row in full below the grid. Dark scrollbars are requested before the first window exists.
 1.6.0 The left column follows the Enrollment Status Page (Device preparation, Device setup, Account setup)
       instead of listing the checks, and the verdict says when setup is simply running. The phase row is
       gone. New Deployment list in the details (profile, mode, join type, tenant, ESP settings). The
@@ -175,11 +178,16 @@ $script:KnownErrors = @{
     '0x80072efd' = 'Could not connect to server (firewall/proxy)'
     '0x80072ee2' = 'Network request timed out'
     '0x80072f8f' = 'TLS/certificate error. Check device time and TLS inspection'
+    '0xc000023c' = 'Network unreachable'
     '0xcaa70004' = 'Entra token broker: server or proxy not found'
     '0xcaa82ee2' = 'Entra token broker: request timed out'
     '0xcaa82ee7' = 'Entra token broker: server name not resolved'
     '0x80090016' = 'Keyset does not exist. Usually TPM keys lost or TPM cleared'
 }
+
+# Event log codes that point at a missing or dropped connection, and how often one must be seen before the verdict names it.
+$script:NetworkErrorCodes = @('0x80072ee7', '0x80072efd', '0x80072ee2', '0x80072f8f', '0xc000023c')
+$script:NetworkErrorMinCount = 10
 
 $script:Lang = 'en'
 
@@ -249,6 +257,25 @@ $script:Text = @{
             VerdictWarningsNote = '{0} warning(s) are listed under Show details.'
             VerdictRunningStep1 = 'Wait. Each step can take several minutes.'
             VerdictRunningStep2 = 'Press Run again if it has not moved after 30 minutes.'
+            VerdictAllFailed = '{0}: all {1} parts show an error'
+            VerdictSomeFailed = '{0}: {1} of {2} parts show an error ({3})'
+            VerdictFailedApp = 'Failed app: {0}.'
+            VerdictFailedAppStep1 = 'Write down the name of the failed app.'
+            VerdictFailedAppStep2 = 'In Intune, check the install status of that app for this device.'
+            VerdictFailedAppStep3 = 'Send the report to second-line support.'
+            VerdictAppsText = 'No app reported an error. {0} when the page stopped.'
+            VerdictAppsDone = '{0} of {1} apps were installed'
+            VerdictAppsInstalling = '{0} was installing'
+            VerdictAppsInstallingMany = '{0} were installing'
+            VerdictAppsWaiting = '{0} had not started'
+            VerdictRetryStep1 = 'Press Try again on the setup screen. Setup continues with the remaining apps.'
+            VerdictRetryStep2 = 'If it stops again at the same app, that app is the cause: {0}.'
+            VerdictRetryStep3 = 'Use a wired network if the device is on Wi-Fi.'
+            VerdictRetryStep4 = 'Send the report to second-line support if it fails twice.'
+            VerdictNetwork = 'The event logs show {0} network errors ({1}), so the connection may have dropped during setup.'
+            VerdictScript = 'A platform script also failed (id {0}, exit code {1}).'
+            ValueUnknown = 'unknown'
+            FactsApps = '{0}: {1} installed, {2} installing, {3} waiting, {4} failed'
             DoNow = 'Do this now'
             SetupProgress = 'Setup progress'
             Deployment = 'Deployment'
@@ -762,14 +789,14 @@ function ConvertTo-FindingTable {
                 Severity = $row.Severity
                 Area     = $row.Area
                 Message  = $row.Message
-                Steps    = (@($row.Steps) -join ' | ')
+                Steps    = (Format-NumberedSteps -Steps @($row.Steps) -Separator ' ')
             })
     }
     return $table.ToArray()
 }
 
 function Format-NumberedSteps {
-    param([string[]]$Steps)
+    param([string[]]$Steps, [string]$Separator = "`r`n")
     $lines = New-Object System.Collections.Generic.List[string]
     $number = 1
     foreach ($entry in @($Steps)) {
@@ -777,7 +804,7 @@ function Format-NumberedSteps {
         $lines.Add(('{0}. {1}' -f $number, $entry))
         $number++
     }
-    return ($lines -join "`r`n")
+    return ($lines -join $Separator)
 }
 
 function Get-StateWord {
@@ -821,8 +848,178 @@ function Get-DeploymentValue {
     return ''
 }
 
+function Get-ReportPart {
+    param($Report, [string]$Name)
+    if ($null -ne $Report -and $Report.Contains($Name)) { return $Report[$Name] }
+    return $null
+}
+
+# "A, B and C".
+function Join-Words {
+    param([string[]]$Items)
+    $list = @($Items | Where-Object { $_ })
+    if ($list.Count -lt 2) { return ($list -join '') }
+    return ('{0} and {1}' -f ($list[0..($list.Count - 2)] -join ', '), $list[-1])
+}
+
+# All names, or the first $Max names followed by "+n more".
+function Format-NameList {
+    param([string[]]$Names, [int]$Max)
+    $list = @($Names | Where-Object { $_ })
+    if ($list.Count -le $Max) { return (Join-Words $list) }
+    return ('{0} +{1} more' -f (($list | Select-Object -First $Max) -join ', '), ($list.Count - $Max))
+}
+
+# Counts and names of the apps the Enrollment Status Page tracks, from the rows of Get-EspTracking.
+# $Phase is a group name such as 'Device setup'; empty means all phases.
+function Get-TrackedApps {
+    param($Tracking, [string]$Phase = '')
+    $names = New-Object System.Collections.Generic.List[string]
+    $installing = New-Object System.Collections.Generic.List[string]
+    $failed = New-Object System.Collections.Generic.List[string]
+    $count = @{ Done = 0; Installing = 0; Waiting = 0; Failed = 0 }
+    foreach ($row in @($Tracking)) {
+        if ($null -eq $row -or ([string]$row.Path) -notlike '*\Apps\Tracking\*') { continue }
+        if ($Phase -and ([string]$row.Phase) -ne $Phase) { continue }
+        $item = [string]$row.Item
+        $word = ([string]$row.State).Split(' ')[0]
+        if ($word -eq 'Completed') { $count.Done++ }
+        elseif ($word -eq 'InProgress') {
+            $count.Installing++
+            if (-not $installing.Contains($item)) { $installing.Add($item) }
+        }
+        elseif ($word -eq 'NotInstalled') { $count.Waiting++ }
+        elseif ($word -eq 'Error') {
+            $count.Failed++
+            if (-not $failed.Contains($item)) { $failed.Add($item) }
+        }
+        else { continue }
+        if (-not $names.Contains($item)) { $names.Add($item) }
+    }
+    return [pscustomobject]@{
+        Total           = $count.Done + $count.Installing + $count.Waiting + $count.Failed
+        Done            = $count.Done
+        Installing      = $count.Installing
+        Waiting         = $count.Waiting
+        Failed          = $count.Failed
+        Names           = $names.ToArray()
+        InstallingNames = $installing.ToArray()
+        FailedNames     = $failed.ToArray()
+    }
+}
+
+# The sentence about the tracked apps with the steps that fit it, or $null when the apps say nothing useful.
+function Get-AppEvidence {
+    param($Apps, [string]$Language = $script:Lang)
+    if ($Apps.Failed -gt 0) {
+        $text = (Get-UiText 'VerdictFailedApp' $Language) -f (Format-NameList -Names $Apps.FailedNames -Max 3)
+        $steps = [string[]]@((Get-UiText 'VerdictFailedAppStep1' $Language), (Get-UiText 'VerdictFailedAppStep2' $Language), (Get-UiText 'VerdictFailedAppStep3' $Language))
+        return @{ Text = $text; Steps = $steps }
+    }
+    if ($Apps.Installing -eq 0 -and $Apps.Waiting -eq 0) { return $null }
+    $clauses = New-Object System.Collections.Generic.List[string]
+    if ($Apps.Done -gt 0) { $clauses.Add(((Get-UiText 'VerdictAppsDone' $Language) -f $Apps.Done, $Apps.Total)) }
+    $installingNames = ''
+    if ($Apps.Installing -gt 0) {
+        $installingNames = Format-NameList -Names $Apps.InstallingNames -Max 2
+        $key = 'VerdictAppsInstalling'
+        if (@($Apps.InstallingNames).Count -gt 1) { $key = 'VerdictAppsInstallingMany' }
+        $clauses.Add(((Get-UiText $key $Language) -f $installingNames))
+    }
+    if ($Apps.Waiting -gt 0) { $clauses.Add(((Get-UiText 'VerdictAppsWaiting' $Language) -f $Apps.Waiting)) }
+    $steps = New-Object System.Collections.Generic.List[string]
+    $steps.Add((Get-UiText 'VerdictRetryStep1' $Language))
+    if ($installingNames) { $steps.Add(((Get-UiText 'VerdictRetryStep2' $Language) -f $installingNames)) }
+    $steps.Add((Get-UiText 'VerdictRetryStep3' $Language))
+    $steps.Add((Get-UiText 'VerdictRetryStep4' $Language))
+    $text = (Get-UiText 'VerdictAppsText' $Language) -f (Join-Words $clauses.ToArray())
+    return @{ Text = $text; Steps = $steps.ToArray() }
+}
+
+# The sentence about the most frequent network error code in the event logs, or an empty string.
+function Get-NetworkEvidence {
+    param($EventCodes, [string]$Language = $script:Lang)
+    $best = $null
+    foreach ($code in $script:NetworkErrorCodes) {
+        $row = @($EventCodes | Where-Object { $null -ne $_ -and ([string]$_.Code) -eq $code }) | Select-Object -First 1
+        if ($null -eq $row -or [int]$row.Count -lt $script:NetworkErrorMinCount) { continue }
+        if ($null -eq $best -or [int]$row.Count -gt [int]$best.Count) { $best = $row }
+    }
+    if ($null -eq $best) { return '' }
+    $label = [string]$best.Code
+    $meaning = Get-ErrorMeaning ([string]$best.Code)
+    if ($meaning) { $label = '{0}: {1}' -f $best.Code, $meaning }
+    return ((Get-UiText 'VerdictNetwork' $Language) -f $best.Count, $label)
+}
+
+# The sentence about a failed platform script, or an empty string.
+function Get-ScriptEvidence {
+    param($Scripts, [string]$Language = $script:Lang)
+    $failed = @($Scripts | Where-Object { $null -ne $_ -and ([string]$_.Result) -eq 'Failed' }) | Select-Object -First 1
+    if ($null -eq $failed) { return '' }
+    $exitCode = [string]$failed.ExitCode
+    if (-not $exitCode) { $exitCode = Get-UiText 'ValueUnknown' $Language }
+    return ((Get-UiText 'VerdictScript' $Language) -f $failed.Script, $exitCode)
+}
+
+# The verdict for a failed Enrollment Status Page. Says which parts failed, what the tracked apps were doing,
+# and adds the network errors in the event logs and a failed platform script when there are any.
+function Get-FailedSetupVerdict {
+    param($Group, $ErrorFindings, $Report, [string]$Language = $script:Lang)
+    $groupSteps = @($Group.Steps)
+    $failedSteps = @($groupSteps | Where-Object { $_.State -eq 'failed' })
+    $failedStep = $failedSteps | Select-Object -First 1
+    $meaning = ''
+    if ($failedSteps.Count -gt 1) {
+        if ($failedSteps.Count -eq $groupSteps.Count) {
+            $message = ((Get-UiText 'VerdictAllFailed' $Language) -f $Group.Name, $groupSteps.Count) + '.'
+        }
+        else {
+            $names = Format-NameList -Names @($failedSteps | ForEach-Object { [string]$_.Name }) -Max $failedSteps.Count
+            $message = ((Get-UiText 'VerdictSomeFailed' $Language) -f $Group.Name, $failedSteps.Count, $groupSteps.Count, $names) + '.'
+        }
+    }
+    elseif ($failedStep) {
+        $stepText = [string]$failedStep.Name
+        if ($failedStep.Detail) { $stepText = '{0} ({1})' -f $failedStep.Name, $failedStep.Detail }
+        $message = ((Get-UiText 'VerdictAt' $Language) -f $Group.Name, $stepText) + '.'
+        $meaning = Get-ErrorMeaning ([string]$failedStep.Detail)
+    }
+    else {
+        $reason = [string]$Group.StatusText
+        if (-not $reason) { $reason = Get-StateWord 'failed' $Language }
+        $message = ((Get-UiText 'VerdictAt' $Language) -f $Group.Name, $reason) + '.'
+    }
+    if ($meaning) { $message = $message + ' ' + $meaning.TrimEnd('.') + '.' }
+
+    $source = $null
+    if ($failedStep -and ([string]$failedStep.Key) -like '*MdmEnrollmentSubcategory') {
+        $source = $ErrorFindings | Where-Object { $_.Id -eq 'Mdm.AttemptsFailed' } | Select-Object -First 1
+    }
+    if (-not $source) { $source = $ErrorFindings | Where-Object { $_.Id -eq 'Esp.StaleFailure' } | Select-Object -First 1 }
+    if (-not $source) { $source = $ErrorFindings | Where-Object { $_.Id -eq 'Esp.CategoryFailed' } | Select-Object -First 1 }
+    if (-not $source -and @($ErrorFindings).Count -gt 0) { $source = @($ErrorFindings)[0] }
+    if (-not $source) {
+        $source = [pscustomobject]@{ Id = 'Esp.CategoryFailed'; Values = @([string]$Group.Name) }
+    }
+    $steps = (Get-FindingText -Finding $source -Language $Language).Steps
+
+    $sentences = New-Object System.Collections.Generic.List[string]
+    $sentences.Add($message)
+    $apps = Get-TrackedApps -Tracking (Get-ReportPart $Report 'EspTracking') -Phase ([string]$Group.Name)
+    $evidence = Get-AppEvidence -Apps $apps -Language $Language
+    if ($evidence) {
+        $sentences.Add($evidence.Text)
+        $steps = $evidence.Steps
+    }
+    foreach ($extra in (Get-NetworkEvidence -EventCodes (Get-ReportPart $Report 'EventErrorCodes') -Language $Language), (Get-ScriptEvidence -Scripts (Get-ReportPart $Report 'Scripts') -Language $Language)) {
+        if ($extra) { $sentences.Add($extra) }
+    }
+    return New-VerdictObject -Tone 'error' -FindingId $source.Id -Headline (Get-UiText 'VerdictSetupFailed' $Language) -Message ($sentences -join ' ') -Steps $steps
+}
+
 function Get-Verdict {
-    param($Findings, $Progress, $Deployment, [string]$Language = $script:Lang)
+    param($Findings, $Progress, $Report, [string]$Language = $script:Lang)
     $list = @($Findings | Where-Object { $null -ne $_ })
     $errors = @($list | Where-Object { $_.Severity -eq 'Error' } | Sort-Object Priority, Area, Id)
     $warnings = @($list | Where-Object { $_.Severity -eq 'Warning' } | Sort-Object Priority, Area, Id)
@@ -837,7 +1034,7 @@ function Get-Verdict {
     if ($list | Where-Object { $_.Id -eq 'Mdm.WaitingForSignIn' }) { $notYet += 'Hybrid.NotDomainJoined' }
     if ($stage -eq 'running') { $notYet += 'Mdm.NotEnrolled', 'Hybrid.NotDomainJoined' }
     $errors = @($errors | Where-Object { $notYet -notcontains $_.Id })
-    $profileName = Get-DeploymentValue $Deployment 'Autopilot profile'
+    $profileName = Get-DeploymentValue (Get-ReportPart $Report 'Deployment') 'Autopilot profile'
     $profileText = ''
     if ($profileName) { $profileText = (Get-UiText 'VerdictProfile' $Language) -f $profileName }
 
@@ -849,32 +1046,7 @@ function Get-Verdict {
 
     $failedGroup = $groups | Where-Object { $_.State -eq 'failed' } | Select-Object -First 1
     if ($stage -eq 'failed' -and $failedGroup) {
-        $failedStep = @($failedGroup.Steps) | Where-Object { $_.State -eq 'failed' } | Select-Object -First 1
-        $meaning = ''
-        if ($failedStep) {
-            $stepText = [string]$failedStep.Name
-            if ($failedStep.Detail) { $stepText = '{0} ({1})' -f $failedStep.Name, $failedStep.Detail }
-            $message = ((Get-UiText 'VerdictAt' $Language) -f $failedGroup.Name, $stepText) + '.'
-            $meaning = Get-ErrorMeaning ([string]$failedStep.Detail)
-        }
-        else {
-            $reason = [string]$failedGroup.StatusText
-            if (-not $reason) { $reason = Get-StateWord 'failed' $Language }
-            $message = ((Get-UiText 'VerdictAt' $Language) -f $failedGroup.Name, $reason) + '.'
-        }
-        if ($meaning) { $message = $message + ' ' + $meaning.TrimEnd('.') + '.' }
-        $source = $null
-        if ($failedStep -and ([string]$failedStep.Key) -like '*MdmEnrollmentSubcategory') {
-            $source = $errors | Where-Object { $_.Id -eq 'Mdm.AttemptsFailed' } | Select-Object -First 1
-        }
-        if (-not $source) { $source = $errors | Where-Object { $_.Id -eq 'Esp.StaleFailure' } | Select-Object -First 1 }
-        if (-not $source) { $source = $errors | Where-Object { $_.Id -eq 'Esp.CategoryFailed' } | Select-Object -First 1 }
-        if (-not $source -and $errors.Count -gt 0) { $source = $errors[0] }
-        if (-not $source) {
-            $source = [pscustomobject]@{ Id = 'Esp.CategoryFailed'; Values = @([string]$failedGroup.Name) }
-        }
-        $steps = (Get-FindingText -Finding $source -Language $Language).Steps
-        return New-VerdictObject -Tone 'error' -FindingId $source.Id -Headline (Get-UiText 'VerdictSetupFailed' $Language) -Message $message -Steps $steps
+        return Get-FailedSetupVerdict -Group $failedGroup -ErrorFindings $errors -Report $Report -Language $Language
     }
 
     if ($errors.Count -gt 0) {
@@ -951,7 +1123,7 @@ function Get-TicketText {
     param($Report, $Findings, $Progress, [string]$ReportPath, [string]$Language = $script:Lang)
     $device = $Report['Device']
     $deployment = $Report['Deployment']
-    $verdict = Get-Verdict -Findings $Findings -Progress $Progress -Deployment $deployment -Language $Language
+    $verdict = Get-Verdict -Findings $Findings -Progress $Progress -Report $Report -Language $Language
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add([string]$Report['Tool'])
     $lines.Add(('{0}: {1}' -f (Get-UiText 'TicketTime' $Language), (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')))
@@ -1389,6 +1561,7 @@ function Get-SetupProgress {
             if ($null -eq $property -and $stepLayout.Optional) { continue }
             $stepState = 'pending'
             $stepRaw = ''
+            $stepText = ''
             $detail = ''
             if ($null -ne $property -and $null -ne $property.Value) {
                 $stepRaw = [string]$property.Value.subcategoryState
@@ -1402,6 +1575,7 @@ function Get-SetupProgress {
                     Name     = $stepLayout.Name
                     State    = $stepState
                     RawState = $stepRaw
+                    Text     = $stepText
                     Detail   = $detail
                 })
         }
@@ -1421,6 +1595,7 @@ function Get-SetupProgress {
                 State      = $state
                 RawState   = $rawState
                 StatusText = $statusText
+                Reported   = ($null -ne $json)
                 Steps      = $steps.ToArray()
             })
     }
@@ -1567,11 +1742,12 @@ function Get-DeploymentFacts {
         }
     }
 
-    $apps = @($Report['EspTracking'] | Where-Object { $null -ne $_ -and ([string]$_.Path) -like '*\Apps\Tracking\*' } | ForEach-Object { [string]$_.Item } | Select-Object -Unique)
-    if ($apps.Count -gt 0) {
-        $appText = '{0}: {1}' -f $apps.Count, (($apps | Select-Object -First 5) -join ', ')
-        if ($apps.Count -gt 5) { $appText = '{0} +{1} more' -f $appText, ($apps.Count - 5) }
-        Add-FactRow $facts 'Apps tracked by ESP' $appText
+    $apps = Get-TrackedApps -Tracking $Report['EspTracking']
+    if ($apps.Total -gt 0) {
+        $appText = (Get-UiText 'FactsApps') -f $apps.Total, $apps.Done, $apps.Installing, $apps.Waiting, $apps.Failed
+        $appNames = ($apps.Names | Select-Object -First 5) -join ', '
+        if ($apps.Names.Count -gt 5) { $appNames = '{0} +{1} more' -f $appNames, ($apps.Names.Count - 5) }
+        Add-FactRow $facts 'Apps tracked by ESP' ('{0}. {1}' -f $appText, $appNames)
     }
 
     $osName = (Get-DeviceValue $device 'OS') -replace '^Microsoft ', ''
@@ -1583,45 +1759,36 @@ function Get-DeploymentFacts {
     return $facts.ToArray()
 }
 
+# One row per Enrollment Status Page group and per step, from the result of Get-SetupProgress, and the findings for a failed group.
 function Get-EspCategoryStatus {
-    param($Values, [bool]$Enrolled)
+    param($Progress, [bool]$Enrolled)
     $rows = @()
-    foreach ($name in $values.Keys) {
-        if ($name -notlike '*Category.Status') { continue }
-        $category = $name -replace '\.Status$', ''
-        $groupName = $category
-        foreach ($layout in $script:SetupGroups) {
-            if ($category -eq ($layout.Key + 'Category')) { $groupName = $layout.Name }
-        }
-        $state = ''
-        $failedKey = ''
-        $failedText = ''
-        try {
-            $json = [string]$values[$name] | ConvertFrom-Json -ErrorAction Stop
-            $state = [string]$json.categoryState
-            foreach ($property in $json.PSObject.Properties) {
-                if (-not $failedKey -and $property.Value -and (ConvertTo-SetupState ([string]$property.Value.subcategoryState)) -eq 'failed') {
-                    $failedKey = [string]$property.Name
-                    $failedText = [string]$property.Value.subcategoryStatusText
-                }
-            }
-        }
-        catch { }
+    foreach ($group in @($Progress.Groups)) {
+        if ($null -eq $group -or -not $group.Reported) { continue }
         $rows += [pscustomobject]@{
-            Category   = $category
-            State      = $state
-            Succeeded  = ($state -eq 'succeeded')
-            FailedStep = $failedText
-            Raw        = Get-ShortText ([string]$values[$name]) 400
+            Category = $group.Name
+            Step     = ''
+            State    = Get-StateWord $group.State
+            Text     = $group.StatusText
+            RawState = $group.RawState
         }
-        if ((ConvertTo-SetupState $state) -eq 'failed') {
-            $detail = $groupName
-            if ($failedText) { $detail = '{0}: {1}' -f $groupName, $failedText }
-            Add-Finding -Id 'Esp.CategoryFailed' -Severity Error -Area 'ESP' -Values @($detail)
-            # The page keeps an old enrollment failure even when a later attempt enrolled the device.
-            if ($Enrolled -and $failedKey -like '*MdmEnrollment*') {
-                Add-Finding -Id 'Esp.StaleFailure' -Severity Error -Area 'ESP' -Values @($failedText)
+        foreach ($step in @($group.Steps)) {
+            $rows += [pscustomobject]@{
+                Category = $group.Name
+                Step     = $step.Name
+                State    = Get-StateWord $step.State
+                Text     = $step.Text
+                RawState = $step.RawState
             }
+        }
+        if ($group.State -ne 'failed') { continue }
+        $failedStep = @($group.Steps | Where-Object { $_.State -eq 'failed' }) | Select-Object -First 1
+        $detail = [string]$group.Name
+        if ($failedStep -and $failedStep.Text) { $detail = '{0}: {1}' -f $group.Name, $failedStep.Text }
+        Add-Finding -Id 'Esp.CategoryFailed' -Severity Error -Area 'ESP' -Values @($detail)
+        # The page keeps an old enrollment failure even when a later attempt enrolled the device.
+        if ($Enrolled -and $failedStep -and ([string]$failedStep.Key) -like '*MdmEnrollment*') {
+            Add-Finding -Id 'Esp.StaleFailure' -Severity Error -Area 'ESP' -Values @($failedStep.Text)
         }
     }
     return $rows
@@ -1751,6 +1918,19 @@ function Get-ImeAppNames {
     return $map
 }
 
+# The Enrollment Status Page phase (a group name) of a tracking path, or an empty string.
+function Get-EspPhase {
+    param([string]$Path)
+    $key = ''
+    if ($Path -match '^Device\\DevicePreparation(\\|$)') { $key = 'DevicePreparation' }
+    elseif ($Path -match '^Device\\Setup(\\|$)') { $key = 'DeviceSetup' }
+    elseif ($Path -match '^[^\\]+\\Setup(\\|$)') { $key = 'AccountSetup' }
+    foreach ($layout in $script:SetupGroups) {
+        if ($layout.Key -eq $key) { return [string]$layout.Name }
+    }
+    return ''
+}
+
 function Get-EspTracking {
     param([hashtable]$NameMap, [bool]$EspFailed)
     $rows = @()
@@ -1771,6 +1951,7 @@ function Get-EspTracking {
         $rows += [pscustomobject]@{
             Item  = $name
             State = '{0} ({1})' -f $stateText, $state
+            Phase = Get-EspPhase $relative
             Path  = $relative
         }
         if ([int]$state -eq 4) {
@@ -1892,20 +2073,41 @@ function Get-Win32AppState {
     return $rows
 }
 
+# A short readable message from the ResultDetails of a platform script: the error and output fields when the text is JSON, else its start.
+function Get-ScriptMessage {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $parts = New-Object System.Collections.Generic.List[string]
+    try {
+        $json = $Text | ConvertFrom-Json -ErrorAction Stop
+        if ($json -is [System.Management.Automation.PSCustomObject]) {
+            foreach ($name in 'ErrorMessage', 'ErrorDetails', 'Error', 'StdErr', 'ExecutionMsg', 'Output', 'Message') {
+                $property = $json.PSObject.Properties[$name]
+                if ($property -and $property.Value -is [string] -and $property.Value.Trim()) { $parts.Add($property.Value.Trim()) }
+            }
+        }
+    }
+    catch { }
+    if ($parts.Count -gt 0) { return (Get-ShortText ($parts -join '; ') 200) }
+    return (Get-ShortText $Text 200)
+}
+
 function Get-ScriptState {
     $rows = @()
     $base = 'HKLM:\SOFTWARE\Microsoft\IntuneManagementExtension\Policies'
     if (-not (Test-Path $base)) { return $rows }
     foreach ($userKey in Get-ChildItem $base -ErrorAction SilentlyContinue) {
+        $context = $userKey.PSChildName
+        if ($context -eq '00000000-0000-0000-0000-000000000000') { $context = 'Device' }
         foreach ($scriptKey in Get-ChildItem -LiteralPath $userKey.PSPath -ErrorAction SilentlyContinue) {
             $result = $scriptKey.GetValue('Result', $null)
             $rows += [pscustomobject]@{
-                ScriptId      = $scriptKey.PSChildName
-                Context       = $userKey.PSChildName
-                Result        = $result
-                ErrorCode     = $scriptKey.GetValue('ErrorCode', $null)
-                DownloadCount = $scriptKey.GetValue('DownloadCount', $null)
-                Details       = Get-ShortText ([string]$scriptKey.GetValue('ResultDetails', '')) 200
+                Script   = $scriptKey.PSChildName
+                Context  = $context
+                Result   = $result
+                ExitCode = $scriptKey.GetValue('ErrorCode', $null)
+                Runs     = $scriptKey.GetValue('DownloadCount', $null)
+                Message  = Get-ScriptMessage ([string]$scriptKey.GetValue('ResultDetails', ''))
             }
             if ($result -eq 'Failed') {
                 Add-Finding -Id 'Scripts.PlatformFailed' -Severity Warning -Area 'Scripts' -Values @($scriptKey.PSChildName)
@@ -2031,7 +2233,7 @@ function Test-TlsEndpoints {
         if ($target.Port) { $port = $target.Port }
         $item = @{
             Target = $target; Client = $null; Async = $null; Watch = $null; Settled = $false; ConnectMs = 0; TimedOut = $false
-            Result = [ordered]@{ Host = $target.Host; Port = $port; Purpose = $target.Purpose; Address = ''; Tcp = $false; Tls = $false; Ms = ''; Issuer = ''; Error = '' }
+            Result = [ordered]@{ Host = $target.Host; Port = $port; Purpose = $target.Purpose; Tcp = $false; Tls = $false; Ms = ''; Error = ''; Address = ''; Issuer = '' }
         }
         $items += $item
         try { $item.Result.Address = ([System.Net.Dns]::GetHostAddresses($target.Host) | Select-Object -First 1).IPAddressToString }
@@ -2400,10 +2602,16 @@ $script:PaintFlatButton = {
             [System.Windows.Forms.TextRenderer]::DrawText($g, $ctl.Text, $ctl.Font, $ctl.ClientRectangle, $script:Palette['Text3'], $flags)
         }
     }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
+    catch { Save-DiagError $_ }
     finally {
         foreach ($item in $brush, $pen) { if ($item) { $item.Dispose() } }
     }
+}
+
+# Keeps the first error of a window handler. Handlers never throw: an error would open the WinForms exception dialog.
+function Save-DiagError {
+    param($ErrorRecord)
+    if (-not $script:PaintError) { $script:PaintError = [string]$ErrorRecord.Exception.Message + ' at line ' + $ErrorRecord.InvocationInfo.ScriptLineNumber }
 }
 
 # A drawing error would otherwise only show as a button without text, so the first one is written to the log.
@@ -2415,49 +2623,86 @@ function Show-DiagPaintError {
     $Ui.Status.Text = 'Drawing error, see the log'
 }
 
-# Dark scrollbars for a list or text box on the dark themes. Optional: every failure is ignored.
-function Set-DiagScrollTheme {
-    param($Control)
+# The uxtheme and user32 calls for dark scrollbars, compiled once. Returns $false when that is not possible.
+function Initialize-DiagTheme {
+    if ($script:ThemeUnavailable) { return $false }
+    if ($null -ne ('DiagViceNative.Theme' -as [type])) { return $true }
+    $members = @(
+        '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, string idList);'
+        '[System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#133")] public static extern bool AllowDarkModeForWindow(System.IntPtr hwnd, bool allow);'
+        '[System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#135")] public static extern int SetPreferredAppMode(int mode);'
+        '[System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#136")] public static extern void FlushMenuThemes();'
+        '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessage(System.IntPtr hwnd, int msg, System.IntPtr wParam, System.IntPtr lParam);'
+    )
+    try { Add-Type -Namespace DiagViceNative -Name Theme -ErrorAction Stop -MemberDefinition ($members -join "`n") }
+    catch {
+        $script:ThemeUnavailable = $true
+        return $false
+    }
+    return $true
+}
+
+# Asks for dark system controls on the dark themes (2 = force dark). Windows reads this when a window handle
+# is created, so it runs before the first window exists. Optional: every failure is ignored.
+function Request-DiagDarkMode {
     try {
-        if (-not [bool]$script:Palette['IsDark'] -or $script:ThemeUnavailable) { return }
-        if ($null -eq $Control -or $Control.IsDisposed -or -not $Control.IsHandleCreated) { return }
-        if ($null -eq ('DiagViceNative.Theme' -as [type])) {
-            try { Add-Type -Namespace DiagViceNative -Name Theme -ErrorAction Stop -MemberDefinition '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, string idList); [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#135")] public static extern int SetPreferredAppMode(int mode); [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#136")] public static extern void FlushMenuThemes();' }
-            catch {
-                $script:ThemeUnavailable = $true
-                return
-            }
-        }
-        # Scrollbars only follow the dark theme when the process has asked for dark mode (2 = force dark).
-        if (-not $script:DarkModeRequested) {
-            $script:DarkModeRequested = $true
-            try {
-                [void][DiagViceNative.Theme]::SetPreferredAppMode(2)
-                [DiagViceNative.Theme]::FlushMenuThemes()
-            }
-            catch { }
-        }
-        [void][DiagViceNative.Theme]::SetWindowTheme($Control.Handle, 'DarkMode_Explorer', $null)
+        if (-not [bool]$script:Palette['IsDark'] -or $script:DarkModeRequested -or -not (Initialize-DiagTheme)) { return }
+        $script:DarkModeRequested = $true
+        [void][DiagViceNative.Theme]::SetPreferredAppMode(2)
+        [DiagViceNative.Theme]::FlushMenuThemes()
     }
     catch { }
 }
 
-function Set-DiagScrollThemes {
-    param($Ui)
-    foreach ($control in $Ui.DetailsPanel, $Ui.List, $Ui.Detail, $Ui.StepsBox, $Ui.Log, $Ui.Facts) { Set-DiagScrollTheme -Control $control }
+# Dark scrollbars for a list, text box or grid on the dark themes. Edit controls use DarkMode_CFD (DarkMode_Explorer
+# when that fails), everything else DarkMode_Explorer. The scrollbar controls inside a grid are themed as well.
+# Optional: every failure is ignored and the scrollbars stay light.
+function Set-DiagScrollTheme {
+    param($Control)
+    try {
+        if (-not [bool]$script:Palette['IsDark'] -or $null -eq $Control -or $Control.IsDisposed -or -not $Control.IsHandleCreated) { return }
+        if (-not (Initialize-DiagTheme)) { return }
+        $handle = $Control.Handle
+        [void][DiagViceNative.Theme]::AllowDarkModeForWindow($handle, $true)
+        $result = 1
+        if ($Control -is [System.Windows.Forms.TextBoxBase]) { $result = [DiagViceNative.Theme]::SetWindowTheme($handle, 'DarkMode_CFD', $null) }
+        if ($result -ne 0) { [void][DiagViceNative.Theme]::SetWindowTheme($handle, 'DarkMode_Explorer', $null) }
+        # WM_THEMECHANGED
+        [void][DiagViceNative.Theme]::SendMessage($handle, 0x031A, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+        foreach ($child in @($Control.Controls)) {
+            if ($child -is [System.Windows.Forms.ScrollBar]) { Set-DiagScrollTheme -Control $child }
+        }
+    }
+    catch { }
 }
 
-# A vertical scrollbar only when the text is taller than the box. Changing the style creates the window again, so the theme is applied again.
+$script:ThemeOnHandle = {
+    param($ctl, $e)
+    Set-DiagScrollTheme -Control $ctl
+}
+
+# Themes a control whenever its window handle is created, which also happens when a property such as ScrollBars
+# creates the window again. Call it when the control is made, before it has a handle.
+function Add-DiagThemeHook {
+    param($Control)
+    try {
+        if (-not [bool]$script:Palette['IsDark']) { return }
+        $Control.Add_HandleCreated($script:ThemeOnHandle)
+        foreach ($child in @($Control.Controls)) {
+            if ($child -is [System.Windows.Forms.ScrollBar]) { $child.Add_HandleCreated($script:ThemeOnHandle) }
+        }
+    }
+    catch { }
+}
+
+# A vertical scrollbar only when the text is taller than the box. Changing the style creates the window again; the theme hook themes the new one.
 function Update-DiagScroll {
     param($Box)
     if ($null -eq $Box -or $Box.IsDisposed) { return }
     $lines = $Box.GetLineFromCharIndex($Box.TextLength) + 1
     $wanted = 'None'
-    if (($lines * $Box.Font.Height + 4) -gt $Box.ClientSize.Height) { $wanted = 'Vertical' }
-    if ([string]$Box.ScrollBars -ne $wanted) {
-        $Box.ScrollBars = $wanted
-        Set-DiagScrollTheme -Control $Box
-    }
+    if ($Box.TextLength -gt 0 -and ($lines * $Box.Font.Height + 4) -gt $Box.ClientSize.Height) { $wanted = 'Vertical' }
+    if ([string]$Box.ScrollBars -ne $wanted) { $Box.ScrollBars = $wanted }
 }
 
 function Set-DiagBoxText {
@@ -2545,7 +2790,7 @@ $script:DrawFindingItem = {
             $e.Graphics.FillRectangle($bar, 0, $e.Bounds.Y, 3, $e.Bounds.Height)
         }
     }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
+    catch { Save-DiagError $_ }
     finally {
         foreach ($item in $fill, $bar) { if ($item) { $item.Dispose() } }
     }
@@ -2565,7 +2810,7 @@ $script:DrawFindingCell = {
         $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix, EndEllipsis'
         [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$e.SubItem.Text, $ctl.Font, $textRect, $script:Palette[$colors.Fore], $flags)
     }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
+    catch { Save-DiagError $_ }
 }
 
 function New-DiagPanel {
@@ -2614,6 +2859,7 @@ function New-DiagTextBox {
     $box.BackColor = $script:Palette[$Back]
     $box.ForeColor = $script:Palette[$Fore]
     $box.Dock = 'Fill'
+    Add-DiagThemeHook -Control $box
     [void]$inner.Controls.Add($box)
     return $box
 }
@@ -2647,93 +2893,322 @@ function New-DiagButton {
     return $button
 }
 
+# Text of a table cell: arrays are joined, empty values are empty.
+function ConvertTo-CellText {
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [array]) { return (@($Value) -join ', ') }
+    return [string]$Value
+}
+
+# Tcp and Tls results as words.
+function ConvertTo-CheckWord {
+    param($Value)
+    if ($Value -isnot [bool]) { return (ConvertTo-CellText $Value) }
+    if ($Value) { return 'OK' }
+    return 'Failed'
+}
+
+# One row of the details window: the cell texts in column order, and the text shown when the row is selected.
+function New-DetailRow {
+    param($Cells, [string]$Detail = '')
+    if (-not $Detail) {
+        $lines = foreach ($name in $Cells.Keys) { '{0}: {1}' -f $name, $Cells[$name] }
+        $Detail = @($lines) -join "`r`n"
+    }
+    return [pscustomobject]@{ Cells = $Cells; Detail = $Detail }
+}
+
+# The rows of one report table as the details window shows them. The values stay complete; the grid clips them.
+function Get-DetailRows {
+    param([string]$Key, $Data)
+    $rows = New-Object System.Collections.Generic.List[object]
+    if ($Data -is [System.Collections.IDictionary]) {
+        foreach ($name in $Data.Keys) {
+            $rows.Add((New-DetailRow -Cells ([ordered]@{ Name = [string]$name; Value = (ConvertTo-CellText $Data[$name]) })))
+        }
+        return $rows.ToArray()
+    }
+    $items = @($Data | Where-Object { $null -ne $_ })
+    if ($Key -eq 'Findings') {
+        $table = @(ConvertTo-FindingTable -Rows $items)
+        for ($i = 0; $i -lt $items.Count; $i++) {
+            $cells = [ordered]@{
+                Severity = [string]$table[$i].Severity
+                Area     = [string]$table[$i].Area
+                Message  = [string]$table[$i].Message
+                Steps    = [string]$table[$i].Steps
+            }
+            $lines = @(('Severity: ' + $cells['Severity']), ('Area: ' + $cells['Area']), ('Message: ' + $cells['Message']))
+            $stepText = Format-NumberedSteps -Steps @($items[$i].Steps)
+            if ($stepText) { $lines += 'Steps:', $stepText }
+            $rows.Add((New-DetailRow -Cells $cells -Detail ($lines -join "`r`n")))
+        }
+        return $rows.ToArray()
+    }
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $items) {
+        foreach ($name in $item.PSObject.Properties.Name) {
+            if (-not $names.Contains($name)) { $names.Add($name) }
+        }
+    }
+    foreach ($item in $items) {
+        $cells = [ordered]@{}
+        foreach ($name in $names) {
+            $value = $item.$name
+            $text = ConvertTo-CellText $value
+            if ($Key -eq 'Endpoints' -and $name -eq 'Tcp') { $text = ConvertTo-CheckWord $value }
+            elseif ($Key -eq 'Endpoints' -and $name -eq 'Tls') {
+                $text = ConvertTo-CheckWord $value
+                if ($item.Tcp -eq $false) { $text = 'n/a' }
+            }
+            $cells[$name] = $text
+        }
+        $rows.Add((New-DetailRow -Cells $cells))
+    }
+    return $rows.ToArray()
+}
+
+# A table for the grid: one column per cell and a hidden RowDetail column with the text for the box under the grid.
+function New-DetailTable {
+    param($Rows)
+    $table = New-Object System.Data.DataTable
+    if (@($Rows).Count -eq 0) { return $table }
+    foreach ($name in @($Rows)[0].Cells.Keys) { [void]$table.Columns.Add([string]$name) }
+    [void]$table.Columns.Add('RowDetail')
+    foreach ($row in @($Rows)) {
+        $values = @($row.Cells.Values | ForEach-Object { [string]$_ })
+        $values += [string]$row.Detail
+        [void]$table.Rows.Add([object[]]$values)
+    }
+    return $table
+}
+
+# Sizes the columns to their content (at most 420 px) once after binding. The last column takes the rest of the width.
+function Set-DetailGridLayout {
+    param($Grid)
+    if ($Grid.Columns.Count -eq 0) { return }
+    $hidden = $Grid.Columns['RowDetail']
+    if ($null -ne $hidden) { $hidden.Visible = $false }
+    $Grid.AutoResizeColumns([System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::AllCells)
+    $shown = @($Grid.Columns | Where-Object { $_.Visible })
+    foreach ($column in $shown) {
+        if ($column.Width -gt 420) { $column.Width = 420 }
+    }
+    $last = $shown[-1]
+    $last.MinimumWidth = 200
+    $last.AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::Fill
+}
+
+# Row of the table list in the details window: the selected row gets the card colour and a bar in the accent colour.
+$script:DrawDetailItem = {
+    param($ctl, $e)
+    $fill = $null; $bar = $null
+    try {
+        if ($e.Index -lt 0) { return }
+        $selected = ($ctl.SelectedIndex -eq $e.Index)
+        $back = 'Card'
+        if ($selected) { $back = 'CardAlt' }
+        $fill = New-Object System.Drawing.SolidBrush($script:Palette[$back])
+        $e.Graphics.FillRectangle($fill, $e.Bounds)
+        if ($selected) {
+            $bar = New-Object System.Drawing.SolidBrush($script:Palette['Accent'])
+            $e.Graphics.FillRectangle($bar, $e.Bounds.X, $e.Bounds.Y, 3, $e.Bounds.Height)
+        }
+        $textRect = New-Object System.Drawing.Rectangle(($e.Bounds.X + 10), $e.Bounds.Y, ($e.Bounds.Width - 14), $e.Bounds.Height)
+        $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix, EndEllipsis'
+        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$ctl.Items[$e.Index], $ctl.Font, $textRect, $script:Palette['Text'], $flags)
+    }
+    catch { Save-DiagError $_ }
+    finally {
+        foreach ($item in $fill, $bar) { if ($item) { $item.Dispose() } }
+    }
+}
+
+# The window with every table of the report: a list of tables on the left, the selected table as a grid with one line per row,
+# and the selected row in full below the grid. $Owner is the main window; the new window opens on its screen.
 function Show-ReportWindow {
-    param($Report, $Titles)
+    param($Report, $Titles, $Owner)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     if ($null -eq $script:Palette) { Set-DiagPalette -Name $script:ThemeName }
+    if ($null -eq $script:DiagFonts) { Initialize-DiagFonts }
+    Request-DiagDarkMode
     $palette = $script:Palette
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = "DiagVice - $env:COMPUTERNAME"
-    $form.Width = 1200
-    $form.Height = 750
-    $form.StartPosition = 'CenterScreen'
-    $form.TopMost = $true
-    $form.BackColor = $palette['Bg']
-    $tabs = New-Object System.Windows.Forms.TabControl
-    $tabs.Dock = 'Fill'
+    $rowHeight = [math]::Max(22, $script:DiagFonts['Ui'].Height + 8)
+
+    $tables = New-Object System.Collections.Generic.List[object]
     foreach ($key in $Titles.Keys) {
         if (-not $Report.Contains($key)) { continue }
-        $data = $Report[$key]
-        if ($key -eq 'Findings') { $data = ConvertTo-FindingTable -Rows $data }
-        if ($data -is [System.Collections.IDictionary]) {
-            $data = foreach ($name in $data.Keys) { [pscustomobject]@{ Name = $name; Value = [string]$data[$name] } }
-        }
-        $rows = @($data)
-        $page = New-Object System.Windows.Forms.TabPage
-        $page.Text = '{0} ({1})' -f $Titles[$key], $rows.Count
-        $page.UseVisualStyleBackColor = $false
-        $page.BackColor = $palette['Bg']
-        $grid = New-Object System.Windows.Forms.DataGridView
-        $grid.Dock = 'Fill'
-        $grid.ReadOnly = $true
-        $grid.AllowUserToAddRows = $false
-        $grid.RowHeadersVisible = $false
-        $grid.SelectionMode = 'FullRowSelect'
-        $grid.AutoSizeColumnsMode = 'Fill'
-        $grid.AutoSizeRowsMode = 'DisplayedCells'
-        $grid.DefaultCellStyle.WrapMode = 'True'
-        $grid.BorderStyle = 'None'
-        $grid.CellBorderStyle = 'SingleHorizontal'
-        $grid.EnableHeadersVisualStyles = $false
-        $grid.BackgroundColor = $palette['Bg']
-        $grid.GridColor = $palette['Divider']
-        $grid.DefaultCellStyle.BackColor = $palette['Card']
-        $grid.DefaultCellStyle.ForeColor = $palette['Text']
-        $grid.DefaultCellStyle.SelectionBackColor = $palette['AccentSoft']
-        $grid.DefaultCellStyle.SelectionForeColor = $palette['Text']
-        $grid.AlternatingRowsDefaultCellStyle.BackColor = $palette['Zebra']
-        $grid.ColumnHeadersDefaultCellStyle.BackColor = $palette['Header']
-        $grid.ColumnHeadersDefaultCellStyle.ForeColor = $palette['Text3']
-        $grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $palette['Header']
-        $grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = $palette['Text3']
-        if ($key -eq 'Findings') {
-            $grid.Add_DataBindingComplete({
-                    try {
-                        foreach ($gridRow in $this.Rows) {
-                            switch ([string]$gridRow.Cells['Severity'].Value) {
-                                'Error' {
-                                    $gridRow.DefaultCellStyle.BackColor = $script:Palette['ErrBg']
-                                    $gridRow.DefaultCellStyle.ForeColor = $script:Palette['ErrFg']
-                                }
-                                'Warning' {
-                                    $gridRow.DefaultCellStyle.BackColor = $script:Palette['WarnBg']
-                                    $gridRow.DefaultCellStyle.ForeColor = $script:Palette['WarnFg']
-                                }
-                            }
+        $rows = @(Get-DetailRows -Key $key -Data $Report[$key])
+        $tables.Add(@{ Key = $key; Title = ('{0} ({1})' -f $Titles[$key], $rows.Count); Data = (New-DetailTable -Rows $rows) })
+    }
+
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    if ($null -ne $Owner -and -not $Owner.IsDisposed) { $area = [System.Windows.Forms.Screen]::FromControl($Owner).WorkingArea }
+    $width = [int][math]::Min(1100, [math]::Floor($area.Width * 0.9))
+    $height = [int][math]::Min(680, [math]::Floor($area.Height * 0.9))
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "DiagVice - $env:COMPUTERNAME"
+    $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $form.SetBounds(($area.X + [int][math]::Floor(($area.Width - $width) / 2)), ($area.Y + [int][math]::Floor(($area.Height - $height) / 2)), $width, $height)
+    $form.MinimumSize = New-Object System.Drawing.Size(720, 420)
+    $form.TopMost = $true
+    $form.KeyPreview = $true
+    $form.Font = $script:DiagFonts['Ui']
+    $form.BackColor = $palette['Bg']
+
+    # Table list on the left, grid on the right, and under the grid the selected row.
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.Dock = 'Fill'
+    $layout.BackColor = $palette['Bg']
+    $layout.Padding = New-Object System.Windows.Forms.Padding(12)
+    $layout.ColumnCount = 2
+    $layout.RowCount = 2
+    [void]$layout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, 190)))
+    [void]$layout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 110)))
+    [void]$form.Controls.Add($layout)
+
+    $listFrame = New-DiagPanel -Parent $layout -Back 'Divider' -X 0 -Y 0 -W 100 -H 100
+    $listFrame.Dock = 'Fill'
+    $listFrame.Padding = New-Object System.Windows.Forms.Padding(1)
+    $listFrame.Margin = New-Object System.Windows.Forms.Padding(0, 0, 12, 0)
+    $layout.SetColumn($listFrame, 0)
+    $layout.SetRow($listFrame, 0)
+    $layout.SetRowSpan($listFrame, 2)
+    $list = New-Object System.Windows.Forms.ListBox
+    $list.Dock = 'Fill'
+    $list.BorderStyle = 'None'
+    $list.IntegralHeight = $false
+    $list.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed
+    $list.ItemHeight = $rowHeight + 4
+    $list.Font = $script:DiagFonts['Ui']
+    $list.BackColor = $palette['Card']
+    $list.ForeColor = $palette['Text']
+    foreach ($entry in $tables) { [void]$list.Items.Add($entry.Title) }
+    Add-DiagThemeHook -Control $list
+    [void]$listFrame.Controls.Add($list)
+
+    $gridFrame = New-DiagPanel -Parent $layout -Back 'Divider' -X 0 -Y 0 -W 100 -H 100
+    $gridFrame.Dock = 'Fill'
+    $gridFrame.Padding = New-Object System.Windows.Forms.Padding(1)
+    $gridFrame.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
+    $layout.SetColumn($gridFrame, 1)
+    $layout.SetRow($gridFrame, 0)
+    $grid = New-Object System.Windows.Forms.DataGridView
+    $grid.Dock = 'Fill'
+    $grid.ReadOnly = $true
+    $grid.AllowUserToAddRows = $false
+    $grid.AllowUserToDeleteRows = $false
+    $grid.AllowUserToResizeRows = $false
+    $grid.RowHeadersVisible = $false
+    $grid.MultiSelect = $false
+    $grid.SelectionMode = 'FullRowSelect'
+    $grid.AutoSizeColumnsMode = 'None'
+    $grid.AutoSizeRowsMode = 'None'
+    $grid.ColumnHeadersHeightSizeMode = 'DisableResizing'
+    $grid.ColumnHeadersHeight = $rowHeight + 2
+    $grid.RowTemplate.Height = $rowHeight
+    $grid.ShowCellToolTips = $true
+    $grid.BorderStyle = 'None'
+    $grid.CellBorderStyle = 'SingleHorizontal'
+    $grid.ColumnHeadersBorderStyle = 'Single'
+    $grid.EnableHeadersVisualStyles = $false
+    $grid.BackgroundColor = $palette['Card']
+    $grid.GridColor = $palette['Divider']
+    $grid.Font = $script:DiagFonts['Ui']
+    $grid.DefaultCellStyle.WrapMode = 'False'
+    $grid.DefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(4, 0, 4, 0)
+    $grid.DefaultCellStyle.BackColor = $palette['Card']
+    $grid.DefaultCellStyle.ForeColor = $palette['Text']
+    $grid.DefaultCellStyle.SelectionBackColor = $palette['CardAlt']
+    $grid.DefaultCellStyle.SelectionForeColor = $palette['Text']
+    $grid.ColumnHeadersDefaultCellStyle.WrapMode = 'False'
+    $grid.ColumnHeadersDefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(4, 0, 4, 0)
+    $grid.ColumnHeadersDefaultCellStyle.Font = $script:DiagFonts['UiSemi']
+    $grid.ColumnHeadersDefaultCellStyle.BackColor = $palette['CardAlt']
+    $grid.ColumnHeadersDefaultCellStyle.ForeColor = $palette['Text3']
+    $grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $palette['CardAlt']
+    $grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = $palette['Text3']
+    Add-DiagThemeHook -Control $grid
+    [void]$gridFrame.Controls.Add($grid)
+
+    $box = New-DiagTextBox -Parent $layout -Back 'Card' -Fore 'Text2' -X 0 -Y 0 -W 100 -H 110
+    $boxFrame = $box.Parent.Parent
+    $boxFrame.Dock = 'Fill'
+    $boxFrame.Margin = New-Object System.Windows.Forms.Padding(0)
+    $layout.SetColumn($boxFrame, 1)
+    $layout.SetRow($boxFrame, 1)
+
+    $form.Tag = @{ Tables = $tables; List = $list; Grid = $grid; Box = $box; Current = '' }
+
+    $list.Add_DrawItem($script:DrawDetailItem)
+    $list.Add_SelectedIndexChanged({
+            try {
+                $state = $this.FindForm().Tag
+                if ($this.SelectedIndex -lt 0 -or $this.SelectedIndex -ge $state.Tables.Count) { return }
+                $table = $state.Tables[$this.SelectedIndex]
+                $state.Current = $table.Key
+                $state.Grid.DataSource = $table.Data
+            }
+            catch { Save-DiagError $_ }
+        })
+    $grid.Add_DataBindingComplete({
+            try {
+                $state = $this.FindForm().Tag
+                Set-DetailGridLayout -Grid $this
+                if ($state.Current -ne 'Findings') { return }
+                foreach ($gridRow in $this.Rows) {
+                    switch ([string]$gridRow.Cells['Severity'].Value) {
+                        'Error' {
+                            $gridRow.DefaultCellStyle.BackColor = $script:Palette['ErrBg']
+                            $gridRow.DefaultCellStyle.ForeColor = $script:Palette['ErrFg']
+                        }
+                        'Warning' {
+                            $gridRow.DefaultCellStyle.BackColor = $script:Palette['WarnBg']
+                            $gridRow.DefaultCellStyle.ForeColor = $script:Palette['WarnFg']
                         }
                     }
-                    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
-                })
-        }
-        if ($rows.Count -gt 0) {
-            $table = New-Object System.Data.DataTable
-            $columns = @($rows[0].PSObject.Properties.Name)
-            foreach ($column in $columns) { [void]$table.Columns.Add($column) }
-            foreach ($row in $rows) {
-                $values = foreach ($column in $columns) { [string]$row.$column }
-                [void]$table.Rows.Add([object[]]@($values))
+                }
             }
-            $grid.DataSource = $table
-        }
-        $page.Controls.Add($grid)
-        $tabs.TabPages.Add($page)
-    }
-    $form.Controls.Add($tabs)
+            catch { Save-DiagError $_ }
+        })
+    $grid.Add_SelectionChanged({
+            try {
+                $state = $this.FindForm().Tag
+                $text = ''
+                if ($this.SelectedRows.Count -gt 0) { $text = [string]$this.SelectedRows[0].Cells['RowDetail'].Value }
+                Set-DiagBoxText -Box $state.Box -Text $text
+            }
+            catch { Save-DiagError $_ }
+        })
+    $grid.Add_DataError({
+            try { $_.ThrowException = $false }
+            catch { Save-DiagError $_ }
+        })
+    $form.Add_Shown({
+            try {
+                $state = $this.Tag
+                if ($state.List.Items.Count -gt 0) { $state.List.SelectedIndex = 0 }
+                [void]$state.List.Focus()
+            }
+            catch { Save-DiagError $_ }
+        })
+    $form.Add_KeyDown({
+            try { if ($_.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { $this.Close() } }
+            catch { Save-DiagError $_ }
+        })
+
     [void]$form.Handle
     Set-DiagTitleBar -Form $form -Dark ([bool]$palette['IsDark'])
     try { [void]$form.ShowDialog() }
-    finally { $form.Dispose() }
+    finally {
+        $form.Dispose()
+        foreach ($entry in $tables) { $entry.Data.Dispose() }
+    }
 }
 
 function Get-VerdictKey {
@@ -2763,6 +3238,7 @@ function New-DiagWindow {
     [System.Windows.Forms.Application]::EnableVisualStyles()
     Initialize-DiagFonts
     Set-DiagPalette -Name $Theme
+    Request-DiagDarkMode
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = '{0} {1} - {2} - {3}' -f $Title, $Version, $Author, $Computer
@@ -2806,7 +3282,8 @@ function New-DiagWindow {
     $verdictCard = New-DiagPanel -Parent $form -Back 'Card' -X 318 -Y 78 -W 446 -H 64
     $verdictBar = New-DiagPanel -Parent $verdictCard -Back 'Text3' -X 0 -Y 0 -W 6 -H 64
     $verdictHeadline = New-DiagLabel -Parent $verdictCard -Font 'Headline' -Back 'Card' -Fore 'Text' -X 20 -Y 8 -W 416 -H 26
-    $verdictText = New-DiagLabel -Parent $verdictCard -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 20 -Y 36 -W 416 -H 20 -Align 'TopLeft'
+    $verdictBox = New-DiagTextBox -Parent $verdictCard -Back 'Card' -Border 'Card' -X 14 -Y 31 -W 428 -H 20
+    $verdictFrame = $verdictBox.Parent.Parent
     $stepsHeading = New-DiagLabel -Parent $form -Font 'UiSemi' -Fore 'Text' -X 318 -Y 150 -W 446 -H 20
     $stepsBox = New-DiagTextBox -Parent $form -X 318 -Y 172 -W 446 -H 180
     $stepsFrame = $stepsBox.Parent.Parent
@@ -2836,6 +3313,7 @@ function New-DiagWindow {
     $details = New-DiagPanel -Parent $form -Back 'Bg' -X 0 -Y $script:DiagHeightSimple -W 780 -H ($script:DiagHeightFull - $script:DiagHeightSimple)
     $details.Visible = $false
     $details.AutoScroll = $true
+    Add-DiagThemeHook -Control $details
     $details.AutoScrollMinSize = New-Object System.Drawing.Size(0, ($script:DiagHeightFull - $script:DiagHeightSimple))
     [void](New-DiagLabel -Parent $details -Font 'UiSemi' -Fore 'Text' -X 16 -Y 4 -W 300 -H 26 -Text (Get-UiText 'Deployment'))
     $buttons['OpenReport'] = New-DiagButton -Parent $details -X 430 -Y 4 -W 150 -H 26
@@ -2874,6 +3352,7 @@ function New-DiagWindow {
     [void]$list.Columns.Add('', 100)
     [void]$list.Columns.Add('', 528)
     Enable-DiagDoubleBuffer -Control $list
+    Add-DiagThemeHook -Control $list
     $list.Add_DrawItem($script:DrawFindingItem)
     $list.Add_DrawSubItem($script:DrawFindingCell)
     $list.Add_SelectedIndexChanged({
@@ -2903,8 +3382,11 @@ function New-DiagWindow {
         })
     $buttons['AllDetails'].Add_Click({
             $state = $this.FindForm().Tag
-            $state.Report['Findings'] = @(Get-FindingRows -Findings $state.Findings -Language $script:Lang)
-            Show-ReportWindow -Report $state.Report -Titles $state.Titles
+            try {
+                $state.Report['Findings'] = @(Get-FindingRows -Findings $state.Findings -Language $script:Lang)
+                Show-ReportWindow -Report $state.Report -Titles $state.Titles -Owner $state.Form
+            }
+            catch { Add-DiagLog $state ([string]$_.Exception.Message) }
         })
 
     # One timer follows both the check worker and the log job
@@ -2938,7 +3420,7 @@ function New-DiagWindow {
         StepKeys = $StepKeys; Tip = (New-Object System.Windows.Forms.ToolTip); RowImages = $rowImages
         StepStates = [string[]](@('pending') * @($StepKeys).Count); StepCounts = [int[]](@(0) * @($StepKeys).Count); ActiveIndex = -1
         GroupRows = $groupRows; StepRows = $stepRows; Pending = (Get-SetupProgress -Values $null); Progress = $null
-        VerdictCard = $verdictCard; VerdictBar = $verdictBar; VerdictHeadline = $verdictHeadline; VerdictText = $verdictText
+        VerdictCard = $verdictCard; VerdictBar = $verdictBar; VerdictHeadline = $verdictHeadline; VerdictFrame = $verdictFrame; VerdictBox = $verdictBox
         StepsHeading = $stepsHeading; StepsFrame = $stepsFrame; StepsBox = $stepsBox
         ProgressTrack = $progressTrack; ProgressFill = $progressFill; Status = $status
         DetailsPanel = $details; DetailsVisible = $false; Facts = $facts; List = $list; Detail = $detail; Log = $log
@@ -2957,7 +3439,6 @@ function New-DiagWindow {
     $form.Show()
     [System.Windows.Forms.Application]::DoEvents()
     Set-DiagTitleBar -Form $form -Dark ([bool]$script:Palette['IsDark'])
-    Set-DiagScrollThemes -Ui $window
     return $window
 }
 
@@ -3016,7 +3497,6 @@ function Set-DiagDetails {
     $Ui.Buttons['Toggle'].Text = Get-UiText $key
     if ($Visible) {
         foreach ($box in $Ui.Detail, $Ui.Log) { Update-DiagScroll -Box $box }
-        Set-DiagScrollThemes -Ui $Ui
     }
     Show-DiagPaintError -Ui $Ui
 }
@@ -3173,7 +3653,7 @@ function Update-DiagView {
         $deployment = $null
         if ($Ui.Done) {
             if ($null -ne $Ui.Report) { $deployment = $Ui.Report['Deployment'] }
-            $verdict = Get-Verdict -Findings $Ui.Findings -Progress $Ui.Progress -Deployment $deployment -Language $lang
+            $verdict = Get-Verdict -Findings $Ui.Findings -Progress $Ui.Progress -Report $Ui.Report -Language $lang
             $headline = $verdict.Headline
             $message = $verdict.Message
             $barKey = Get-VerdictKey $verdict
@@ -3183,15 +3663,25 @@ function Update-DiagView {
         $Ui.VerdictBar.BackColor = $script:Palette[$barKey]
         $Ui.VerdictHeadline.ForeColor = $script:Palette[$headlineKey]
         $Ui.VerdictHeadline.Text = $headline
-        $Ui.VerdictText.Text = $message
 
-        # The card grows with the message and the steps box takes the rest of the column.
-        $messageHeight = 0
-        if ($message) { $messageHeight = [math]::Min(130, (Get-DiagTextHeight -Text $message -Font $script:DiagFonts['Ui'] -Width ($Ui.VerdictText.Width - 6)) + 4) }
-        $cardHeight = [math]::Max(64, 36 + $messageHeight + 10)
+        # The card grows with the message. The message and the steps share the column; the one that does not fit scrolls.
+        $stepsText = Format-NumberedSteps $stepList
+        $messageNeed = 0
+        if ($message) { $messageNeed = (Get-DiagTextHeight -Text $message -Font $script:DiagFonts['Ui'] -Width 399) + 12 }
+        $stepsNeed = 0
+        if ($stepsText) { $stepsNeed = (Get-DiagTextHeight -Text $stepsText -Font $script:DiagFonts['Ui'] -Width 417) + 12 }
+        $space = 235
+        $messageHeight = $messageNeed
+        if ($stepsNeed -gt 0) {
+            $space = 205
+            $messageHeight = [math]::Min($messageNeed, $space - [math]::Min($stepsNeed, [math]::Max(80, $space - $messageNeed)))
+        }
+        $messageHeight = [math]::Max(20, [math]::Min($messageHeight, $space))
+        $cardHeight = [math]::Max(64, 39 + $messageHeight)
+        $Ui.VerdictFrame.Height = $messageHeight
         $Ui.VerdictCard.Height = $cardHeight
         $Ui.VerdictBar.Height = $cardHeight
-        $Ui.VerdictText.Height = [math]::Max(20, $messageHeight)
+        Set-DiagBoxText -Box $Ui.VerdictBox -Text $message
         $top = 78 + $cardHeight + 8
         $Ui.StepsHeading.Top = $top
         $Ui.StepsFrame.SetBounds(318, ($top + 22), 446, [math]::Max(40, 352 - ($top + 22)))
@@ -3199,7 +3689,7 @@ function Update-DiagView {
         $Ui.StepsHeading.Text = Get-UiText 'DoNow' $lang
         $Ui.StepsHeading.Visible = $hasSteps
         $Ui.StepsFrame.Visible = $hasSteps
-        Set-DiagBoxText -Box $Ui.StepsBox -Text (Format-NumberedSteps $stepList)
+        Set-DiagBoxText -Box $Ui.StepsBox -Text $stepsText
 
         Set-DiagFacts -Box $Ui.Facts -Facts $deployment
         Update-DiagFindings -Ui $Ui
@@ -3701,7 +4191,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.6.0'
+$ScriptVersion = '1.6.1'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
@@ -3802,7 +4292,7 @@ $steps = @(
     @{ Key = 'Esp'; Action = {
             $espValues = Get-RegistryValues 'HKLM:\SOFTWARE\Microsoft\Provisioning\AutopilotSettings'
             $report['SetupProgress'] = Get-SetupProgress -Values $espValues -AccountSkipped (Test-AccountSkipped $report['MdmEnrollment'])
-            $report['EspCategories'] = @(Get-EspCategoryStatus -Values $espValues -Enrolled $enrolledNow)
+            $report['EspCategories'] = @(Get-EspCategoryStatus -Progress $report['SetupProgress'] -Enrolled $enrolledNow)
             $espFailed = ($report['SetupProgress'].Stage -eq 'failed')
             $appNames = Get-ImeAppNames
             $report['EspTracking'] = @(Get-EspTracking -NameMap $appNames -EspFailed $espFailed)
@@ -3933,7 +4423,7 @@ if ($runInThread) {
     }
     try { $report['Deployment'] = @(Get-DeploymentFacts -Report $report) }
     catch { $report['Deployment'] = @() }
-    $verdict = Get-Verdict -Findings $sortedFindings -Progress $progress -Deployment $report['Deployment'] -Language $script:Lang
+    $verdict = Get-Verdict -Findings $sortedFindings -Progress $progress -Report $report -Language $script:Lang
     $report['Findings'] = @(Get-FindingRows -Findings $sortedFindings -Language $script:Lang)
     $report['Verdict'] = [ordered]@{
         Tone      = $verdict.Tone
@@ -3953,12 +4443,12 @@ if ($runInThread) {
     Write-Section 'TPM' $report['Tpm']
     Write-Section 'MDM enrollment' $report['MdmEnrollment'] -AsList
     Write-Section 'MDM enrollment attempts' ($report['EnrollmentAttempts'] | Select-Object Time, Error)
-    Write-Section 'ESP categories' ($report['EspCategories'] | Select-Object Category, State, FailedStep)
-    Write-Section 'ESP tracked items' ($report['EspTracking'] | Select-Object Item, State)
+    Write-Section 'ESP categories' ($report['EspCategories'] | Select-Object Category, Step, State, Text)
+    Write-Section 'ESP tracked items' ($report['EspTracking'] | Select-Object Item, State, Phase)
     Write-Section 'Intune Management Extension' $report['Ime']
     Write-Section 'Win32 apps' ($report['Win32Apps'] | Select-Object Name, Context, Enforcement, ErrorCode)
     Write-Section 'MSI (LOB) apps' ($report['MsiApps'] | Select-Object Name, ProductCode, Status, LastError)
-    Write-Section 'Platform scripts' ($report['Scripts'] | Select-Object ScriptId, Result, ErrorCode)
+    Write-Section 'Platform scripts' ($report['Scripts'] | Select-Object Script, Result, ExitCode)
     Write-Section 'IME log errors (latest 10)' ($report['ImeLogErrors'] | Select-Object -Last 10)
     if (-not $SkipNetwork) {
         Write-Section 'Network' $report['Network']
