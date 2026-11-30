@@ -52,7 +52,7 @@ If the steps do not solve it, send the result to second-line support in one of t
 
 1. **Copy to ticket** copies a short summary to the clipboard: device, profile, mode, join type, tenant, ESP settings, verdict, setup progress, steps and all errors and warnings. Paste it into the ticket. This is enough for most cases.
 2. **Send logs** collects the full log package and sends it where you choose. A small window asks "Send logs to":
-   - **Network share** copies the package to a folder on a file server. The path is often filled in already; if not, type it, for example `\\server\share\DiagVice`. Windows may ask for a user name and password for the share. Use your own account or the one your organisation tells you to use. The name and password are only used for this one copy. Nothing is stored or written to the log.
+   - **Network share** copies the package to a folder on a file server. The path is often filled in already; if not, type it, for example `\\server\share\DiagVice`. If the share refuses the device, a small "Sign in" window asks for a user name and password (for example `DOMAIN\user`). Use your own account or the one your organisation tells you to use. The name and password are only used for this one copy. Nothing is stored or written to the log.
    - **USB drive** copies the package to a `DiagVice` folder on a USB drive. Insert the drive first.
    - **Support upload** uploads the package. It is only in the list when your organisation has set up an upload address.
    - **Keep on this PC** only builds the package and leaves it in `C:\ProgramData\DiagVice`, so you can copy it yourself.

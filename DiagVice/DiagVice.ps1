@@ -89,7 +89,8 @@
     Skip endpoint, TLS and time checks.
 
 .PARAMETER Collect
-    Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip.
+    Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. With -SharePath
+    or -UploadUrl the zip is also copied to the share or uploaded.
 
 .PARAMETER Console
     Do not open the window; write everything to the console. The window is the default: it shows
@@ -115,7 +116,8 @@
     Send logs and used by -Console -Collect. The first part is \\server\share, the rest is created if it is
     missing. In the window Windows asks for a user name and password when the account running the script
     is refused; nothing is stored. Can also be set as SharePath in a DiagVice.config.json next to the
-    script or in the output folder. An invalid path is ignored with a warning.
+    script or in the output folder. An invalid path is ignored with a warning. A path from the output folder only
+    fills in the dialog; -Console -Collect copies automatically only for -SharePath or the file next to the script.
 
 .PARAMETER Language
     Kept for compatibility. The tool is English only.
@@ -360,8 +362,17 @@ $script:Text = @{
             SharePathFormat = 'Enter a path that starts with \\server\share.'
             SharePathChars = 'The path contains characters that are not allowed.'
             SharePathLong = 'The path is longer than 240 characters.'
-            SharePathDots = 'The path must not contain .. parts.'
+            SharePathDots = 'A folder name must not end with a dot or a space, or be only dots.'
             ShareSignInPrompt = 'Sign in to {0} to save the logs.'
+            SignInTitle = 'Sign in'
+            SignInUser = 'User name'
+            SignInUserHint = 'For example DOMAIN\user or user@domain'
+            SignInPassword = 'Password'
+            SignInMissing = 'Enter a user name and a password.'
+            BtnSignIn = 'Sign in'
+            ShareZipUnreadable = 'The log package could not be read: {0}'
+            LogShareSignInFailed = 'The sign-in window could not be shown.'
+            LogShareNotTrusted = 'The share path from the config file in the output folder is not used here. Use -SharePath or the config file next to the script.'
             ShareConnectionExists = 'Windows already has a connection to this server with another account. Disconnect it or restart, then try again.'
             LogSharing = 'Saving the logs to {0}...'
             LogShareSaved = 'Logs saved to {0}'
@@ -2980,6 +2991,36 @@ function New-DiagButton {
     return $button
 }
 
+# A single-line text box in a frame, in the Field colours.
+function New-DiagField {
+    param($Parent, [int]$X, [int]$Y, [int]$W, [switch]$Password)
+    $frame = New-DiagPanel -Parent $Parent -Back 'FieldStroke' -X $X -Y $Y -W $W -H 28
+    $frame.Padding = New-Object System.Windows.Forms.Padding(1)
+    $inner = New-DiagPanel -Parent $frame -Back 'Field'
+    $inner.Dock = 'Fill'
+    $inner.Padding = New-Object System.Windows.Forms.Padding(6, 4, 6, 0)
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.BorderStyle = 'None'
+    $box.Font = $script:DiagFonts['Ui']
+    $box.BackColor = $script:Palette['Field']
+    $box.ForeColor = $script:Palette['Text']
+    $box.Dock = 'Fill'
+    if ($Password) { $box.UseSystemPasswordChar = $true }
+    Add-DiagThemeHook -Control $box
+    [void]$inner.Controls.Add($box)
+    return $box
+}
+
+# The share path box is editable with the normal colour when Network share is selected, else read-only and muted.
+function Set-DiagPathBox {
+    param($Box, [bool]$Active)
+    $Box.ReadOnly = (-not $Active)
+    $Box.TabStop = $Active
+    $Box.BackColor = $script:Palette['Field']
+    if ($Active) { $Box.ForeColor = $script:Palette['Text'] }
+    else { $Box.ForeColor = $script:Palette['Text3'] }
+}
+
 function New-DiagRadio {
     param($Parent, [int]$X, [int]$Y, [int]$W, [string]$Text)
     $radio = New-Object System.Windows.Forms.RadioButton
@@ -3342,20 +3383,8 @@ function Show-SendDialog {
     $form.BackColor = $palette['Bg']
 
     $share = New-DiagRadio -Parent $form -X 20 -Y 16 -W 420 -Text (Get-UiText 'SendOptionShare')
-    $pathFrame = New-DiagPanel -Parent $form -Back 'FieldStroke' -X 44 -Y 44 -W 396 -H 28
-    $pathFrame.Padding = New-Object System.Windows.Forms.Padding(1)
-    $pathInner = New-DiagPanel -Parent $pathFrame -Back 'Field'
-    $pathInner.Dock = 'Fill'
-    $pathInner.Padding = New-Object System.Windows.Forms.Padding(6, 4, 6, 0)
-    $pathBox = New-Object System.Windows.Forms.TextBox
-    $pathBox.BorderStyle = 'None'
-    $pathBox.Font = $script:DiagFonts['Ui']
-    $pathBox.BackColor = $palette['Field']
-    $pathBox.ForeColor = $palette['Text']
-    $pathBox.Dock = 'Fill'
+    $pathBox = New-DiagField -Parent $form -X 44 -Y 44 -W 396
     $pathBox.Text = $SharePath
-    Add-DiagThemeHook -Control $pathBox
-    [void]$pathInner.Controls.Add($pathBox)
     [void](New-DiagLabel -Parent $form -Fore 'Text3' -X 44 -Y 76 -W 396 -H 20 -Text (Get-UiText 'SendOptionShareExample'))
 
     $y = 104
@@ -3382,13 +3411,17 @@ function Show-SendDialog {
     if ($SharePath) { $share.Checked = $true }
     elseif ($null -ne $upload) { $upload.Checked = $true }
     else { $usb.Checked = $true }
-    $pathBox.Enabled = $share.Checked
+    Set-DiagPathBox -Box $pathBox -Active $share.Checked
     if ($share.Checked) { $form.ActiveControl = $pathBox }
 
     $form.Tag = @{ Result = $null; Share = $share; Usb = $usb; Upload = $upload; PathBox = $pathBox; ErrorLabel = $errorLabel }
 
     $share.Add_CheckedChanged({
-            try { $this.FindForm().Tag.PathBox.Enabled = $this.Checked }
+            try { Set-DiagPathBox -Box $this.FindForm().Tag.PathBox -Active $this.Checked }
+            catch { Save-DiagError $_ }
+        })
+    $pathBox.Add_Click({
+            try { $this.FindForm().Tag.Share.Checked = $true }
             catch { Save-DiagError $_ }
         })
     $pathBox.Add_TextChanged({
@@ -3423,6 +3456,81 @@ function Show-SendDialog {
     }
     finally { $form.Dispose() }
     return $choice
+}
+
+# Asks for the account that may write to a share. Returns a credential, or $null when cancelled.
+# The password only lives in the text box and in the secure string; the boxes are cleared before the form goes.
+function Show-SignInDialog {
+    param($Owner, [string]$Root)
+    $palette = $script:Palette
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = Get-UiText 'SignInTitle'
+    $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.StartPosition = 'CenterParent'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ShowInTaskbar = $false
+    $form.TopMost = $true
+    $form.Font = $script:DiagFonts['Ui']
+    $form.BackColor = $palette['Bg']
+
+    [void](New-DiagLabel -Parent $form -X 20 -Y 16 -W 360 -H 22 -Text ((Get-UiText 'ShareSignInPrompt') -f $Root))
+    [void](New-DiagLabel -Parent $form -Font 'UiSemi' -Fore 'Text2' -X 20 -Y 46 -W 360 -H 20 -Text (Get-UiText 'SignInUser'))
+    $userBox = New-DiagField -Parent $form -X 20 -Y 68 -W 360
+    [void](New-DiagLabel -Parent $form -Fore 'Text3' -X 20 -Y 100 -W 360 -H 20 -Text (Get-UiText 'SignInUserHint'))
+    [void](New-DiagLabel -Parent $form -Font 'UiSemi' -Fore 'Text2' -X 20 -Y 128 -W 360 -H 20 -Text (Get-UiText 'SignInPassword'))
+    $passwordBox = New-DiagField -Parent $form -X 20 -Y 150 -W 360 -Password
+    $errorLabel = New-DiagLabel -Parent $form -Fore 'ErrFg' -X 20 -Y 186 -W 360 -H 22
+    $signInButton = New-DiagButton -Parent $form -X 172 -Y 220 -W 100 -H 32 -Primary
+    $signInButton.Text = Get-UiText 'BtnSignIn'
+    $cancelButton = New-DiagButton -Parent $form -X 280 -Y 220 -W 100 -H 32
+    $cancelButton.Text = Get-UiText 'BtnCancel'
+    $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.ClientSize = New-Object System.Drawing.Size(400, 268)
+    $form.AcceptButton = $signInButton
+    $form.CancelButton = $cancelButton
+    $form.ActiveControl = $userBox
+    $form.Tag = @{ UserBox = $userBox; PasswordBox = $passwordBox; ErrorLabel = $errorLabel }
+
+    # The handlers never write the text of the boxes anywhere.
+    $signInButton.Add_Click({
+            try {
+                $state = $this.FindForm().Tag
+                if ($state.UserBox.Text.Trim().Length -eq 0 -or $state.PasswordBox.Text.Length -eq 0) {
+                    $state.ErrorLabel.Text = Get-UiText 'SignInMissing'
+                    return
+                }
+                $this.FindForm().DialogResult = [System.Windows.Forms.DialogResult]::OK
+            }
+            catch { Save-DiagError $_ }
+        })
+    $userBox.Add_TextChanged({
+            try { $this.FindForm().Tag.ErrorLabel.Text = '' }
+            catch { Save-DiagError $_ }
+        })
+    $passwordBox.Add_TextChanged({
+            try { $this.FindForm().Tag.ErrorLabel.Text = '' }
+            catch { Save-DiagError $_ }
+        })
+
+    $credential = $null
+    [void]$form.Handle
+    Set-DiagTitleBar -Form $form -Dark ([bool]$palette['IsDark'])
+    try {
+        if ($form.ShowDialog($Owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+            $secure = New-Object System.Security.SecureString
+            foreach ($char in $passwordBox.Text.ToCharArray()) { $secure.AppendChar($char) }
+            $secure.MakeReadOnly()
+            $credential = New-Object System.Management.Automation.PSCredential($userBox.Text.Trim(), $secure)
+        }
+    }
+    finally {
+        $userBox.Clear()
+        $passwordBox.Clear()
+        $form.Dispose()
+    }
+    return $credential
 }
 
 function Get-VerdictKey {
@@ -3583,7 +3691,14 @@ function New-DiagWindow {
         })
     $buttons['SendLogs'].Add_Click({
             try { Start-DiagSend -Ui ($this.FindForm().Tag) }
-            catch { Save-DiagError $_ }
+            catch {
+                Save-DiagError $_
+                try {
+                    $state = $this.FindForm().Tag
+                    if ($null -eq $state.Job) { Enable-DiagJobButtons -Ui $state }
+                }
+                catch { }
+            }
         })
     $buttons['Rerun'].Add_Click({ Start-DiagRerun -Ui ($this.FindForm().Tag) })
     $buttons['OpenReport'].Add_Click({
@@ -4214,7 +4329,7 @@ function Test-SharePath {
     if (-not ($text -match '^\\\\([^\\]+)\\([^\\]+)((?:\\[^\\]+)*)$')) { return $result }
     $root = '\\' + $Matches[1] + '\' + $Matches[2]
     $subPath = $Matches[3]
-    if ($text -match '[<>"|?*:\x00-\x1F]') {
+    if ($text -match '[<>"|?*:`\[\]\x00-\x1F]') {
         $result.Reason = 'SharePathChars'
         return $result
     }
@@ -4222,9 +4337,11 @@ function Test-SharePath {
         $result.Reason = 'SharePathLong'
         return $result
     }
-    if (@($text.Split('\')) -contains '..') {
-        $result.Reason = 'SharePathDots'
-        return $result
+    foreach ($part in $text.Split('\')) {
+        if ($part -match '^[. ]+$' -or $part -match '[. ]$') {
+            $result.Reason = 'SharePathDots'
+            return $result
+        }
     }
     $result.Ok = $true
     $result.Reason = ''
@@ -4240,7 +4357,7 @@ function Get-ShareErrorCode {
     for ($ex = $Exception; $null -ne $ex; $ex = $ex.InnerException) {
         if ($ex -is [System.ComponentModel.Win32Exception]) { return [int]$ex.NativeErrorCode }
         $hresult = [int]$ex.HResult
-        if ((($hresult -shr 16) -band 0x1FFF) -eq 7) { return ($hresult -band 0xFFFF) }
+        if ((($hresult -shr 16) -band 0x7FF) -eq 7) { return ($hresult -band 0xFFFF) }
     }
     return 0
 }
@@ -4251,40 +4368,70 @@ function Test-ShareAccessError {
     for ($ex = $Exception; $null -ne $ex; $ex = $ex.InnerException) {
         if ($ex -is [System.UnauthorizedAccessException]) { return $true }
     }
-    if ((Get-ShareErrorCode -Exception $Exception) -in 5, 86, 1219, 1326, 1327, 1330, 1331, 1385, 2202) { return $true }
+    if ((Get-ShareErrorCode -Exception $Exception) -in 5, 86, 1219, 1272, 1326, 1327, 1330, 1331, 1385, 1909, 2202) { return $true }
     return ([string]$Exception.Message -match 'access is denied|logon failure|user name or password|network password|multiple connections')
 }
 
-# Copies the zip into the share folder and returns the full file path. With a credential the share root is
-# mapped to a temporary drive for the copy only, and the drive is always removed again.
-function Copy-DiagToShare {
-    param([string]$ZipPath, [string]$SharePath, $Credential)
-    $check = Test-SharePath -Path $SharePath
-    if (-not $check.Ok) { throw (Get-UiText $check.Reason) }
-    $name = Split-Path $ZipPath -Leaf
-    $base = $check.Root
+# True when the error is a session to the server that already exists with other credentials (1219).
+function Test-ShareSessionError {
+    param($Exception)
+    return ((Get-ShareErrorCode -Exception $Exception) -eq 1219 -or [string]$Exception.Message -match 'multiple connections')
+}
+
+# The IPv4 address of a server name, or an empty string when the name is already an address or does not resolve.
+function Get-ShareServerAddress {
+    param([string]$Server)
+    $parsed = $null
+    if ([System.Net.IPAddress]::TryParse($Server, [ref]$parsed)) { return '' }
+    try {
+        foreach ($address in [System.Net.Dns]::GetHostAddresses($Server)) {
+            if ($address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) { return $address.ToString() }
+        }
+    }
+    catch { }
+    return ''
+}
+
+# Creates the folder and copies the zip with .NET, so the path is used as it is. With a credential the
+# share root is connected through a temporary drive for the copy only, and the drive is always removed again.
+function Copy-DiagShareFile {
+    param([string]$ZipPath, [string]$Root, [string]$SubPath, $Credential)
     $drive = ''
     try {
         if ($Credential) {
-            $drive = 'DiagVice' + (Get-Random -Minimum 1000 -Maximum 9999)
-            try { [void](New-PSDrive -Name $drive -PSProvider FileSystem -Root $check.Root -Credential $Credential -ErrorAction Stop) }
-            catch {
-                $drive = ''
-                if ((Get-ShareErrorCode -Exception $_.Exception) -eq 1219 -or [string]$_.Exception.Message -match 'multiple connections') {
-                    throw (Get-UiText 'ShareConnectionExists')
-                }
-                throw
-            }
-            $base = $drive + ':'
+            $driveName = 'DiagVice' + (Get-Random -Minimum 1000 -Maximum 9999)
+            [void](New-PSDrive -Name $driveName -PSProvider FileSystem -Root $Root -Credential $Credential -ErrorAction Stop)
+            $drive = $driveName
         }
-        $folder = $base + $check.SubPath
-        if ($check.SubPath) { [void](New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop) }
-        Copy-Item -LiteralPath $ZipPath -Destination ($folder + '\') -Force -ErrorAction Stop
+        $folder = $Root + $SubPath
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        $target = [System.IO.Path]::Combine($folder, (Split-Path $ZipPath -Leaf))
+        [System.IO.File]::Copy($ZipPath, $target, $true)
     }
     finally {
         if ($drive) { Remove-PSDrive -Name $drive -Force -ErrorAction SilentlyContinue }
     }
-    return ('{0}{1}\{2}' -f $check.Root, $check.SubPath, $name)
+    return $target
+}
+
+# Copies the zip to the share and returns the full file path. When a session to the server already exists with
+# another account, the copy is tried once more with the server address, which Windows keeps as a separate session.
+function Copy-DiagToShare {
+    param([string]$ZipPath, [string]$SharePath, $Credential)
+    $check = Test-SharePath -Path $SharePath
+    if (-not $check.Ok) { throw (Get-UiText $check.Reason) }
+    try { return (Copy-DiagShareFile -ZipPath $ZipPath -Root $check.Root -SubPath $check.SubPath -Credential $Credential) }
+    catch {
+        if (-not $Credential -or -not (Test-ShareSessionError -Exception $_.Exception)) { throw }
+    }
+    $server = $check.Root.Substring(2).Split('\')[0]
+    $address = Get-ShareServerAddress -Server $server
+    if ($address) {
+        $addressRoot = '\\' + $address + $check.Root.Substring(2 + $server.Length)
+        try { return (Copy-DiagShareFile -ZipPath $ZipPath -Root $addressRoot -SubPath $check.SubPath -Credential $Credential) }
+        catch { }
+    }
+    throw (Get-UiText 'ShareConnectionExists')
 }
 
 function Copy-DiagToUsb {
@@ -4340,6 +4487,9 @@ function Invoke-DiagJob {
         }
         elseif ($Job['Action'] -eq 'Share') {
             $Job['Stage'] = (Get-UiText 'LogSharing') -f $Job['SharePath']
+            # A problem with the local file must never look like a share access problem.
+            try { [System.IO.File]::OpenRead($zip).Dispose() }
+            catch { throw ((Get-UiText 'ShareZipUnreadable') -f $_.Exception.Message) }
             try { $Job['Result'] = [string](Copy-DiagToShare -ZipPath $zip -SharePath $Job['SharePath'] -Credential $credential) }
             catch {
                 if ($credential -or -not (Test-ShareAccessError -Exception $_.Exception)) { throw }
@@ -4357,6 +4507,14 @@ function Invoke-DiagJob {
     $Job['Done'] = $true
 }
 
+# Enables the buttons that a job disables.
+function Enable-DiagJobButtons {
+    param($Ui)
+    if ($Ui.Form.IsDisposed) { return }
+    $Ui.Buttons['SendLogs'].Enabled = $true
+    $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
+}
+
 # Asks where the logs go and starts that job.
 function Start-DiagSend {
     param($Ui)
@@ -4369,17 +4527,6 @@ function Start-DiagSend {
     if ($null -eq $choice) { return }
     if ($choice.Action -eq 'Share') { $script:LastSharePath = $choice.SharePath }
     Start-DiagJob -Ui $Ui -Action $choice.Action -SharePath $choice.SharePath
-}
-
-# The standard Windows sign-in dialog for a share. Returns a credential, or nothing when it was cancelled.
-function Request-DiagCredential {
-    param($Ui, [string]$Root)
-    $credential = $null
-    $Ui.Form.TopMost = $false
-    try { $credential = $Host.UI.PromptForCredential('DiagVice', ((Get-UiText 'ShareSignInPrompt') -f $Root), '', '') }
-    catch { $credential = $null }
-    finally { if (-not $Ui.Form.IsDisposed) { $Ui.Form.TopMost = $true } }
-    return $credential
 }
 
 function Start-DiagJob {
@@ -4460,8 +4607,7 @@ function Update-DiagJob {
         try {
             Stop-DiagRunspace -Ui $Ui -Name 'Job'
             Add-DiagLog $Ui ([string]$_.Exception.Message) -NoDoEvents
-            $Ui.Buttons['SendLogs'].Enabled = $true
-            $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
+            Enable-DiagJobButtons -Ui $Ui
         }
         catch { }
     }
@@ -4477,7 +4623,7 @@ function Complete-DiagJob {
     $hadZip = [bool]$Ui.ZipPath
     if ($zip -and (Test-Path -LiteralPath $zip)) {
         $Ui.ZipPath = $zip
-        if (-not $hadZip) { Add-DiagLog $Ui ((Get-UiText 'LogCollected') -f $zip) -NoDoEvents }
+        if (-not $hadZip -or $Action -eq 'Collect') { Add-DiagLog $Ui ((Get-UiText 'LogCollected') -f $zip) -NoDoEvents }
     }
     switch ($Action) {
         'Collect' {
@@ -4493,13 +4639,17 @@ function Complete-DiagJob {
             elseif ($Sync['NeedCredential']) {
                 Add-DiagLog $Ui ((Get-UiText 'LogShareNeedSignIn') -f $Sync['AccessError']) -NoDoEvents
                 $shareTarget = [string]$Sync['SharePath']
-                $credential = Request-DiagCredential -Ui $Ui -Root ([string](Test-SharePath -Path $shareTarget).Root)
+                $credential = $null
+                $shown = $true
+                try { $credential = Show-SignInDialog -Owner $Ui.Form -Root ([string](Test-SharePath -Path $shareTarget).Root) }
+                catch { $shown = $false }
                 if ($Ui.Form.IsDisposed) { return }
                 if ($credential) {
                     Start-DiagJob -Ui $Ui -Action 'Share' -SharePath $shareTarget -Credential $credential
                     return
                 }
-                Add-DiagLog $Ui ((Get-UiText 'LogShareCancelled') -f $Ui.ZipPath) -NoDoEvents
+                if ($shown) { Add-DiagLog $Ui ((Get-UiText 'LogShareCancelled') -f $Ui.ZipPath) -NoDoEvents }
+                else { Add-DiagLog $Ui (Get-UiText 'LogShareSignInFailed') -NoDoEvents }
             }
             else { Add-DiagLog $Ui ((Get-UiText 'LogShareSaved') -f $result) -NoDoEvents }
         }
@@ -4508,8 +4658,7 @@ function Complete-DiagJob {
             else { Add-DiagLog $Ui ((Get-UiText 'LogSent') -f $result) -NoDoEvents }
         }
     }
-    $Ui.Buttons['SendLogs'].Enabled = $true
-    $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
+    Enable-DiagJobButtons -Ui $Ui
     Update-DiagStatus -Ui $Ui
     Show-DiagPaintError -Ui $Ui
 }
@@ -4543,20 +4692,26 @@ if ($JobState) {
 }
 
 # The upload address and the share path are never stored in the script: parameter first, then a config file.
+# A share path from the config file in the output folder only fills in the dialog; it is not used for an automatic copy.
 $uploadAddress = $UploadUrl
 $shareAddress = $SharePath
-$configPaths = @()
-if ($PSScriptRoot) { $configPaths += Join-Path $PSScriptRoot 'DiagVice.config.json' }
-$configPaths += Join-Path $OutputPath 'DiagVice.config.json'
-foreach ($configPath in $configPaths) {
+$shareSource = ''
+if ($shareAddress) { $shareSource = 'Parameter' }
+$configFiles = @()
+if ($PSScriptRoot) { $configFiles += @{ Path = (Join-Path $PSScriptRoot 'DiagVice.config.json'); Source = 'ScriptConfig' } }
+$configFiles += @{ Path = (Join-Path $OutputPath 'DiagVice.config.json'); Source = 'OutputConfig' }
+foreach ($configFile in $configFiles) {
     if ($uploadAddress -and $shareAddress) { break }
-    if (-not (Test-Path $configPath)) { continue }
+    if (-not (Test-Path -LiteralPath $configFile.Path)) { continue }
     try {
-        $config = Get-Content $configPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        $config = Get-Content -LiteralPath $configFile.Path -Raw -ErrorAction Stop | ConvertFrom-Json
         if (-not $uploadAddress) { $uploadAddress = [string]$config.UploadUrl }
-        if (-not $shareAddress) { $shareAddress = [string]$config.SharePath }
+        if (-not $shareAddress) {
+            $shareAddress = [string]$config.SharePath
+            if ($shareAddress) { $shareSource = $configFile.Source }
+        }
     }
-    catch { }
+    catch { Write-Warning ('Could not read {0}: {1}' -f $configFile.Path, $_.Exception.Message) }
 }
 $uploadCheck = $null
 if ($uploadAddress) {
@@ -4871,7 +5026,8 @@ if ($runInThread) {
                 }
                 catch { Write-Warning ((Get-UiText 'LogSendFailed') -f (Hide-UploadSecret $_.Exception.Message)) }
             }
-            if ($shareCheck -and $shareCheck.Ok) {
+            if ($shareCheck -and $shareCheck.Ok -and $shareSource -eq 'OutputConfig') { Write-Warning (Get-UiText 'LogShareNotTrusted') }
+            elseif ($shareCheck -and $shareCheck.Ok) {
                 try { Write-Host ((Get-UiText 'LogShareSaved') -f (Copy-DiagToShare -ZipPath $zipPath -SharePath $shareCheck.Path)) }
                 catch { Write-Warning ((Get-UiText 'LogShareFailed') -f $_.Exception.Message) }
             }

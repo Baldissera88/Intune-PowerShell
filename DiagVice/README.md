@@ -62,14 +62,14 @@ Collecting logs, copying to a share or a USB drive and the upload run the same w
 
 `Send logs` hands over the log package (a zip with the reports, IME logs, MDM diagnostics cab, event logs and registry exports) to one of four destinations:
 
-- **Network share** copies the zip to a folder on a share, for example `\\server\share\DiagVice`. The path box is filled in from `-SharePath`, the config file or the path used earlier in the session. The first part (`\\server\share`) must exist; the folders after it are created. The path must be a UNC path of at most 240 characters without `<>"|?*:` and without `..`.
+- **Network share** copies the zip to a folder on a share, for example `\\server\share\DiagVice`. The path box is filled in from `-SharePath`, the config file or the path used earlier in the session. The first part (`\\server\share`) must exist; the folders after it are created. The path must be a UNC path of at most 240 characters without `<>"|?*:[]`, the backtick and control characters, and no folder name may be only dots, or end with a dot or a space (so no `..`).
 - **USB drive** copies the zip, the ticket text and the HTML report to a `DiagVice` folder on the first USB drive found. Needs no setup and no network.
 - **Support upload** uploads the zip to an Azure Blob Storage container. Only shown when a valid upload address is configured.
 - **Keep on this PC** builds the zip and leaves it in the output folder.
 
 The zip is built once and reused for the next destination. `Run again` makes a new one.
 
-The share is first tried with the account that runs the script. During Autopilot setup that is the local system account, which a file server usually refuses, so Windows then shows its standard sign-in window ("Sign in to \\server\share to save the logs."). The user name and password are used for that copy only: the share is connected for the copy and disconnected again, and nothing is written to the log, the report or the config file, or kept for a later click. If the sign-in is cancelled the log says so and names where the zip is. If Windows already has a connection to that server with another account, the copy fails with a message to disconnect it or restart first.
+The share is first tried with the account that runs the script. During Autopilot setup that is the local system account, which a file server usually refuses, so DiagVice then shows its own small "Sign in" window ("Sign in to \\server\share to save the logs.") with a user name and a password box. Only one sign-in is asked per click. The user name and password are used for that copy only: the share is connected for the copy and disconnected again, and nothing is written to the log, the report or the config file, or kept for a later click. If the sign-in is cancelled the log says so and names where the zip is. If Windows already has a connection to that server with another account (error 1219), the copy is tried once more with the server's IPv4 address, because Windows keeps a separate session per spelling; if that fails too, the message says to disconnect it or restart first.
 
 The upload address is a container URL with a SAS token. It is never stored in the script. Give it with `-UploadUrl`, or put it in a `DiagVice.config.json` next to the script or in the output folder. The share path works the same way with `-SharePath` or the `SharePath` key (the parameter wins, then the file next to the script, then the one in the output folder). Backslashes are doubled in JSON:
 
@@ -80,7 +80,7 @@ The upload address is a container URL with a SAS token. It is never stored in th
 }
 ```
 
-An invalid share path gives a warning in the console and a line in the log, and is then ignored.
+An invalid share path gives a warning in the console and a line in the log, and is then ignored. A config file that cannot be read gives a warning. A share path that only comes from the config file in the output folder fills in the dialog, but `-Console -Collect` does not copy to it automatically; use `-SharePath` or the file next to the script for that.
 
 The script refuses the address unless it is https, points at `*.blob.core.windows.net`, is signed, has not expired, and only has the permissions create, write or add. A SAS that can read, list or delete is rejected, so the address cannot be used to see what other devices uploaded. The signature is never written to the log.
 
