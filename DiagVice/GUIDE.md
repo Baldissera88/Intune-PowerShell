@@ -18,22 +18,22 @@ The device needs internet access for the second line. The window opens at once a
 
 ## Read the result
 
-The **Overview** tab is all you normally need.
+The main window is all you normally need.
 
 | Part | What it tells you |
 |---|---|
+| Left column | The checks, one row each. A check mark is done, an amber check mark means warnings, a red cross means errors, a triangle is the check that is running. |
 | Verdict card | Red: a problem was found. Amber: things to check. Green: no problems found. The sentence under the headline is the most likely cause. |
 | Phase row | How far setup got: Profile, Join, Enrollment, Device setup, User setup. A red phase is where it stopped. |
 | Do this now | The steps to take, in order. Follow them from the top. |
-| Needs a look | Other errors and warnings. **Open** shows the steps for that one. |
 
-The four numbers at the top count errors, warnings, information lines and finished checks.
+**Show details** unfolds the part for second-line support below the buttons:
 
-The other tabs are for second-line support:
+- The list of everything that was found. Select a line to see its message and steps.
+- The log of what the tool did.
+- **Open report** opens the HTML report, and **All details** opens every table the tool collected.
 
-- **Findings** lists everything that was found, with the steps for the selected line.
-- **Checks** shows each check and how many findings it produced.
-- **Log** shows what the tool did. **All details** on this tab opens every table the tool collected.
+**Run again** repeats all checks in the same window, for example after you have followed the steps or waited for an installation. Each run writes a new report.
 
 ## Hand the case over
 
@@ -43,7 +43,7 @@ If the steps do not solve it, send the result to second-line support in one of t
 2. **Save to USB** collects the full log package and copies it to a `DiagVice` folder on a USB drive. Insert the drive first.
 3. **Send to support** uploads the same log package. The button is only there when your organisation has set up an upload address.
 
-Collecting the log package takes time. The window does not respond while it works. Wait up to five minutes and do not close it. The status line and the Log tab show when it is done.
+Collecting the log package takes a minute or two. The window keeps responding, the three buttons are greyed out until it is done, and the status line shows what it is doing and for how many seconds. Do not close the window meanwhile, because that stops the collection. The log shows when it is done.
 
 ## Where the files are
 
@@ -60,7 +60,6 @@ The log package is a `.zip` in the same folder. All of these contain user names,
 - Run it while the device still shows the problem. Do not reset the device first.
 - You can run it again at any time. Each run makes new files and does not touch the old ones.
 - Closing the window stops the checks.
-- **Theme** changes the colours: Vice, Light or Dark.
-- Keys: **Esc** closes the window, **Ctrl+C** on the Overview copies the ticket summary, **Ctrl+Tab** changes tab.
+- **Esc** closes the window.
 - If the window cannot open, the result is written in the command window instead.
-- If a card is empty or the Log tab shows a line starting with `Drawing error`, include that line when you hand the case over.
+- If a button has no text or the log shows a line starting with `Drawing error`, include that line when you hand the case over.
