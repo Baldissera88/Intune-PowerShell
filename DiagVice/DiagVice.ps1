@@ -186,15 +186,15 @@ $script:KnownErrors = @{
     '0x801c0003' = 'Entra join: user not allowed to join devices or device limit reached'
     '0x801c03ea' = 'Entra join: server refused the request. In self-deploying mode typically TPM attestation or TPM not 2.0'
     '0x801c03ed' = 'Entra join: device object missing or disabled in Entra ID, or MFA required for join'
-    '0x800705b4' = 'Timeout. At ''Preparing your device for mobile management'' the setup page waits for the Intune Management Extension; in self-deploying and pre-provisioning it can also be TPM attestation'
+    '0x800705b4' = 'Timeout. The Enrollment Status Page gave up waiting; in self-deploying and pre-provisioning it can be TPM attestation'
     '0x80070003' = 'The system cannot find the path specified'
-    '0x801901ad' = 'HTTP 429: the service asked the device to slow down; retried automatically'
+    '0x801901ad' = 'HTTP 429: the service asked the device to slow down'
     '0x80070774' = 'Hybrid join: domain controller not found, or ODJ blob problem (connector, OU permissions, assigned user)'
     '0x81036501' = 'ESP: MDM configuration could not be found or is ambiguous'
     '0x81036502' = 'ESP: a tracked app or policy did not complete in time'
     '0x87d1041c' = 'App not detected after a successful install. Check the detection rule'
     '0x80070643' = 'Fatal error during installation (MSI 1603)'
-    '0x00000643' = 'Fatal error during installation (MSI 1603)'
+    '0x00000643' = 'Fatal error during installation'
     '0x80072ee7' = 'Server name could not be resolved (DNS/proxy)'
     '0x80072efd' = 'Could not connect to server (firewall/proxy)'
     '0x80072ee2' = 'Network request timed out'
@@ -308,7 +308,8 @@ $script:Text = @{
             VerdictImeFailed = 'The setup page waited for the Intune Management Extension, which could not be installed: its installer failed {0} time(s) with {1}.'
             VerdictImeFailedDownload = 'The setup page waited for the Intune Management Extension, which could not be downloaded or installed ({0}, {1}).'
             VerdictImeSlow = 'The setup page waited for the Intune Management Extension, which was not installed in time.'
-            VerdictFilesBlocked = 'Windows blocked {0} file(s) during that time (Code Integrity/AppLocker); see All details.'
+            VerdictFilesBlocked = 'Windows blocked {0} file(s) in the last {1} day(s) (Code Integrity or AppLocker); see All details.'
+            VerdictProviderStep = 'At this step the setup page waits for the Intune Management Extension to be installed.'
             ImeFailedAttempts = 'The Intune Management Extension could not be installed. Its installer failed {0} time(s) with {1}.'
             ImeFailedDownload = 'The Intune Management Extension could not be downloaded or installed ({0}, {1}).'
             NotAssignedChecked = ' Last check with the Autopilot service: {0}.'
@@ -643,7 +644,7 @@ $script:Text = @{
                 )
             }
             'Security.FilesBlocked' = @{
-                Message = 'Windows blocked {0} file(s) (Code Integrity or AppLocker). Newest: {1}'
+                Message = 'Windows blocked {0} file(s) in the last {1} day(s) (Code Integrity or AppLocker). Newest: {2}'
                 Steps   = @(
                     'Second line: open All details and look at the table Blocked files (Code Integrity and AppLocker).'
                     'Check the App Control for Business / AppLocker policy for the blocked file, and allow it if it should run.'
@@ -1137,13 +1138,14 @@ function Get-FailedSetupVerdict {
     # The page waits for the agent at the provider step and for the Sidecar policy provider.
     $imeFinding = $ErrorFindings | Where-Object { $_.Id -eq 'Ime.InstallFailed' } | Select-Object -First 1
     $imeText = ''
+    $providerFailed = (@($failedSteps | Where-Object { ([string]$_.Key) -like '*EspProviderInstallationSubcategory' }).Count -gt 0)
     if ($imeFinding) {
-        $providerFailed = (@($failedSteps | Where-Object { ([string]$_.Key) -like '*EspProviderInstallationSubcategory' }).Count -gt 0)
         $sidecar = @(Get-ReportPart $Report 'EspTracking') | Where-Object { $null -ne $_ -and ([string]$_.Path) -like '*\PolicyProviders\Sidecar' } | Select-Object -First 1
         $sidecarOpen = ($null -ne $sidecar -and ([string]$sidecar.State).Split(' ')[0] -ne 'Completed')
         if ($providerFailed -or $sidecarOpen) { $imeText = Get-ImeEvidence -Finding $imeFinding -Report $Report -Language $Language }
     }
     if ($meaning -and -not $imeText) { $message = $message + ' ' + $meaning.TrimEnd('.') + '.' }
+    if ($providerFailed -and -not $imeFinding) { $message = $message + ' ' + (Get-UiText 'VerdictProviderStep' $Language) }
 
     $source = $null
     if ($imeText) { $source = $imeFinding }
@@ -1171,7 +1173,7 @@ function Get-FailedSetupVerdict {
     if ($imeText) {
         $sentences.Add($imeText)
         $blockedCount = @((Get-ReportPart $Report 'BlockedFiles') | Where-Object { $null -ne $_ -and $_.Kind -eq 'Blocked' }).Count
-        if ($recent -and $blockedCount -gt 0) { $sentences.Add(((Get-UiText 'VerdictFilesBlocked' $Language) -f $blockedCount)) }
+        if ($recent -and $blockedCount -gt 0) { $sentences.Add(((Get-UiText 'VerdictFilesBlocked' $Language) -f $blockedCount, $Days)) }
     }
     else {
         $apps = Get-TrackedApps -Tracking (Get-ReportPart $Report 'EspTracking') -Phase ([string]$Group.Name)
@@ -1605,23 +1607,42 @@ function Get-JoinState {
     return $info
 }
 
-# True when the Autopilot profile data names a tenant. Leftover values from an earlier registration do not count: with a
-# policy cache only its tenant values are used, else the registry values. Empty text, "null" and the zero GUID are empty.
+# A stored value counts when it is not empty text, "null" or the zero GUID.
+function Test-ProfileText {
+    param([string]$Text)
+    $value = $Text.Trim()
+    return [bool]($value -and $value -ne 'null' -and $value -notmatch '^\{?0{8}-(?:0{4}-){3}0{12}\}?$')
+}
+
+# True when the Autopilot profile data names a tenant. Leftover values from an earlier registration do not count:
+# ProfileAvailable 0 means no profile; with the content of the policy cache only its tenant values are used,
+# else the registry values.
 function Test-AutopilotAssigned {
     param($Autopilot)
     if ($null -eq $Autopilot) { return $false }
+    if ($Autopilot.Contains('Cache.ProfileAvailable') -and ([string]$Autopilot['Cache.ProfileAvailable']).Trim() -eq '0') { return $false }
     $prefix = ''
     foreach ($key in @($Autopilot.Keys)) {
-        if (([string]$key).StartsWith('Cache.') -and [string]$key -ne 'Cache.Error') {
+        if (([string]$key).StartsWith('Cache.') -and [string]$key -ne 'Cache.Error' -and [string]$key -ne 'Cache.ProfileAvailable') {
             $prefix = 'Cache.'
             break
         }
     }
     foreach ($name in 'CloudAssignedTenantId', 'CloudAssignedTenantDomain') {
         $key = $prefix + $name
-        if (-not $Autopilot.Contains($key)) { continue }
-        $text = ([string]$Autopilot[$key]).Trim()
-        if ($text -and $text -ne 'null' -and $text -notmatch '^\{?0{8}-(?:0{4}-){3}0{12}\}?$') { return $true }
+        if ($Autopilot.Contains($key) -and (Test-ProfileText ([string]$Autopilot[$key]))) { return $true }
+    }
+    return $false
+}
+
+# True when values of an earlier registration are still stored (profile name, tenant, device IDs, name template).
+function Test-AutopilotLeftovers {
+    param($Autopilot)
+    if ($null -eq $Autopilot) { return $false }
+    foreach ($name in 'DeploymentProfileName', 'CloudAssignedTenantId', 'CloudAssignedTenantDomain', 'ZtdRegistrationId', 'AadDeviceId', 'CloudAssignedDeviceName') {
+        foreach ($key in $name, ('Cache.' + $name)) {
+            if ($Autopilot.Contains($key) -and (Test-ProfileText ([string]$Autopilot[$key]))) { return $true }
+        }
     }
     return $false
 }
@@ -1662,10 +1683,9 @@ function Get-AutopilotProfile {
         }
         catch { $info['Cache.Error'] = 'PolicyJsonCache could not be parsed' }
     }
+    $available = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Provisioning\AutopilotPolicyCache' 'ProfileAvailable'
+    if ($null -ne $available) { $info['Cache.ProfileAvailable'] = [string]$available }
 
-    if (-not (Test-AutopilotAssigned $info)) {
-        Add-Finding -Id 'Autopilot.NoProfile' -Severity Warning -Area 'Autopilot'
-    }
     if ($values.Contains('IsAutoPilotDisabled') -and [int]$values['IsAutoPilotDisabled'] -eq 1) {
         Add-Finding -Id 'Autopilot.Disabled' -Severity Warning -Area 'Autopilot'
     }
@@ -2084,8 +2104,10 @@ function Get-MdmEnrollment {
     $intune = @($rows | Where-Object { $_.ProviderID -eq 'MS DM Server' })
     if ($intune.Count -eq 0 -and $NotAssigned) {
         # A device in OOBE, or with Autopilot values left over, gets the Autopilot verdict; a plain PC is simply not managed.
-        $leftovers = (@($Autopilot.Keys | Where-Object { $_ -ne 'Cache.Error' }).Count -gt 0)
-        if ($InOobe -or $leftovers) {
+        $leftovers = Test-AutopilotLeftovers $Autopilot
+        $cacheStamp = ''
+        if ($Autopilot.Contains('Cache.PolicyDownloadDate')) { $cacheStamp = [string]$Autopilot['Cache.PolicyDownloadDate'] }
+        if ($InOobe -or $leftovers -or (Test-ProfileText $cacheStamp)) {
             $checked = ''
             $stamp = Get-ProfileValue $Autopilot 'PolicyDownloadDate'
             if ($stamp) { $checked = (Get-UiText 'NotAssignedChecked') -f $stamp }
@@ -2317,7 +2339,11 @@ function Get-MsiInstallAttempts {
                 $exitText = ''
                 if ($hex) {
                     $number = [Convert]::ToUInt32(([string]$hex).Substring(2), 16)
-                    $exitText = '0x{0:x8} ({1})' -f $number, ($number -band 0xFFFF)
+                    $meaning = Get-ErrorMeaning ('0x{0:x8}' -f $number)
+                    if ($meaning.Length -gt 1 -and $meaning.Substring(1, 1) -cmatch '[a-z]') { $meaning = $meaning.Substring(0, 1).ToLower() + $meaning.Substring(1) }
+                    $parts = @([string]($number -band 0xFFFF))
+                    if ($meaning) { $parts += $meaning.TrimEnd('.') }
+                    $exitText = '0x{0:x8} ({1})' -f $number, ($parts -join ', ')
                 }
                 $name = $code
                 if ($code -and $names.ContainsKey($code)) { $name = $names[$code] }
@@ -2376,48 +2402,54 @@ function Get-InstallerLogSummary {
     }
 }
 
-# Ime.InstallFailed: the agent MSI is not completed and shows a failure, or the agent is missing although its installer ran.
-function Add-ImeInstallFinding {
+# Ime.InstallFailed: the agent MSI shows a failure, or the agent is missing although its installer failed.
+# Ime.NotInstalled is only added when there is no install failure, because it would contradict it.
+function Add-ImeFindings {
     param($Ime, $MsiApps, $Attempts)
     $agent = @($MsiApps | Where-Object { $null -ne $_ -and $_.IsAgent }) | Select-Object -First 1
     $tries = @($Attempts | Where-Object { $null -ne $_ -and $_.Name -eq $script:ImeAgentName })
     $statusText = ''
     $errorText = ''
+    $statusNumber = -1
     $failed = $false
     if ($agent) {
         $statusText = [string]$agent.Status
         $errorText = [string]$agent.LastError
-        $statusNumber = -1
         if ($statusText -match '\((\d+)\)\s*$') { $statusNumber = [int]$matches[1] }
         $hasError = ($errorText -ne '' -and $errorText -ne '0')
-        $failed = ($statusNumber -ne 70 -and (($statusNumber -in 30, 60) -or $hasError -or $tries.Count -gt 0))
+        $failed = ($statusNumber -ne 70 -and (($statusNumber -in 30, 60) -or ($hasError -and $statusNumber -in 25, 55) -or $tries.Count -gt 0))
     }
     $missing = ($null -ne $Ime -and $Ime.Contains('Service') -and [string]$Ime['Service'] -eq 'Not installed')
-    $ran = ($null -ne $agent -or $tries.Count -gt 0)
-    if (-not $failed -and -not ($missing -and $ran)) { return }
-    $lastExit = ''
-    if ($tries.Count -gt 0) { $lastExit = [string]($tries | Select-Object -Last 1).ExitCode }
-    if (-not $lastExit) { $lastExit = Get-UiText 'ValueUnknown' }
-    if ($tries.Count -gt 0) { $sentence = (Get-UiText 'ImeFailedAttempts') -f $tries.Count, $lastExit }
-    else { $sentence = (Get-UiText 'ImeFailedDownload') -f $statusText, $errorText }
-    Add-Finding -Id 'Ime.InstallFailed' -Severity Error -Area 'IME' -Values @($tries.Count, $lastExit, $statusText, $errorText, $sentence)
+    $ran = ($tries.Count -gt 0 -and $statusNumber -ne 70)
+    if ($failed -or ($missing -and $ran)) {
+        $lastExit = ''
+        if ($tries.Count -gt 0) { $lastExit = [string]($tries | Select-Object -Last 1).ExitCode }
+        if (-not $lastExit) { $lastExit = Get-UiText 'ValueUnknown' }
+        if ($tries.Count -gt 0) { $sentence = (Get-UiText 'ImeFailedAttempts') -f $tries.Count, $lastExit }
+        else { $sentence = (Get-UiText 'ImeFailedDownload') -f $statusText, $errorText }
+        Add-Finding -Id 'Ime.InstallFailed' -Severity Error -Area 'IME' -Values @($tries.Count, $lastExit, $statusText, $errorText, $sentence)
+    }
+    elseif ($missing) {
+        Add-Finding -Id 'Ime.NotInstalled' -Severity Info -Area 'IME'
+    }
 }
 
 # Files that Code Integrity or AppLocker blocked (or would block, in audit mode) in the collection window, newest 50 per log.
 function Get-BlockedFiles {
     param([datetime]$Since)
     $sources = @(
-        @{ Log = 'Microsoft-Windows-CodeIntegrity/Operational'; Source = 'Code Integrity'; Blocked = 3077, 3033; Audit = 3076 }
-        @{ Log = 'Microsoft-Windows-AppLocker/MSI and Script'; Source = 'AppLocker MSI and Script'; Blocked = 8004, 8007; Audit = 8003, 8006 }
-        @{ Log = 'Microsoft-Windows-AppLocker/EXE and DLL'; Source = 'AppLocker EXE and DLL'; Blocked = 8004, 8007; Audit = 8003, 8006 }
+        @{ Log = 'Microsoft-Windows-CodeIntegrity/Operational'; Source = 'Code Integrity'; Blocked = 3077; Info = 3033; Audit = 3076 }
+        @{ Log = 'Microsoft-Windows-AppLocker/MSI and Script'; Source = 'AppLocker MSI and Script'; Blocked = 8004, 8007; Info = $null; Audit = 8003, 8006 }
+        @{ Log = 'Microsoft-Windows-AppLocker/EXE and DLL'; Source = 'AppLocker EXE and DLL'; Blocked = 8004, 8007; Info = $null; Audit = 8003, 8006 }
     )
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($source in $sources) {
         try {
-            $filter = @{ LogName = $source.Log; Id = (@($source.Blocked) + @($source.Audit)); StartTime = $Since }
+            $filter = @{ LogName = $source.Log; Id = (@($source.Blocked) + @($source.Info) + @($source.Audit) | Where-Object { $null -ne $_ }); StartTime = $Since }
             foreach ($entry in @(Get-WinEvent -FilterHashtable $filter -MaxEvents 50 -ErrorAction Stop)) {
                 $kind = 'Audit'
                 if (@($source.Blocked) -contains [int]$entry.Id) { $kind = 'Blocked' }
+                elseif (@($source.Info) -contains [int]$entry.Id) { $kind = 'Info' }
                 $rows.Add([pscustomobject]@{
                         Time    = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
                         Source  = $source.Source
@@ -2542,7 +2574,6 @@ function Get-ImeStatus {
     }
     else {
         $info['Service'] = 'Not installed'
-        Add-Finding -Id 'Ime.NotInstalled' -Severity Info -Area 'IME'
     }
     return $info
 }
@@ -2823,7 +2854,7 @@ function Get-MiscState {
 }
 
 function Invoke-LogCollection {
-    param([string]$Folder)
+    param([string]$Folder, [int]$Days = 7)
     New-Item -ItemType Directory -Path $Folder -Force | Out-Null
     $imeLogs = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs'
     if (Test-Path $imeLogs) { Copy-Item $imeLogs (Join-Path $Folder 'IME') -Recurse -Force -ErrorAction SilentlyContinue }
@@ -2834,11 +2865,23 @@ function Invoke-LogCollection {
     & mdmdiagnosticstool.exe -area 'Autopilot;DeviceEnrollment;DeviceProvisioning;TPM' -cab (Join-Path $Folder 'MdmDiagnostics.cab') 2>&1 | Out-Null
     try {
         $mdmFolder = Get-NativePath (Join-Path $env:windir 'System32\config\systemprofile\AppData\Local\mdm')
-        $msiLogs = @(Get-ChildItem -LiteralPath $mdmFolder -Filter '*.log' -File -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 10 | Where-Object { $_.Length -le 20MB })
+        $msiLogs = @(Get-ChildItem -LiteralPath $mdmFolder -Filter '*.log' -File -ErrorAction Stop | Where-Object { $_.Length -le 20MB } | Sort-Object LastWriteTime -Descending | Select-Object -First 10)
         if ($msiLogs.Count -gt 0) {
             $msiTarget = Join-Path $Folder 'MsiLogs'
             New-Item -ItemType Directory -Path $msiTarget -Force | Out-Null
-            foreach ($msiLog in $msiLogs) { Copy-Item -LiteralPath $msiLog.FullName -Destination $msiTarget -Force -ErrorAction SilentlyContinue }
+            # msiexec may still hold a log open, so it is read with shared access.
+            foreach ($msiLog in $msiLogs) {
+                try {
+                    $source = [System.IO.File]::Open($msiLog.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]'ReadWrite, Delete'))
+                    try {
+                        $copy = [System.IO.File]::Create((Join-Path $msiTarget $msiLog.Name))
+                        try { $source.CopyTo($copy) }
+                        finally { $copy.Dispose() }
+                    }
+                    finally { $source.Dispose() }
+                }
+                catch { }
+            }
         }
     }
     catch { }
@@ -2848,15 +2891,20 @@ function Invoke-LogCollection {
     'Microsoft-Windows-User Device Registration/Admin',
     'Microsoft-Windows-AAD/Operational',
     'Microsoft-Windows-Shell-Core/Operational',
-    'Microsoft-Windows-Provisioning-Diagnostics-Provider/Admin',
-    'Microsoft-Windows-CodeIntegrity/Operational',
-    'Microsoft-Windows-AppLocker/MSI and Script',
-    'Microsoft-Windows-AppLocker/EXE and DLL'
+    'Microsoft-Windows-Provisioning-Diagnostics-Provider/Admin'
     foreach ($log in $logs) {
         $target = Join-Path $Folder (($log -replace '[/ ]', '_') + '.evtx')
         & wevtutil.exe epl $log $target /ow:true 2>&1 | Out-Null
     }
-    & wevtutil.exe epl Application (Join-Path $Folder 'Application_MsiInstaller.evtx') '/q:*[System[Provider[@Name=''MsiInstaller'']]]' /ow:true 2>&1 | Out-Null
+    # The security logs are limited to the collection window with a time filter; a failed export leaves no file.
+    $window = '[TimeCreated[timediff(@SystemTime)<=' + ([int64]$Days * 86400000) + ']]'
+    $timeQuery = '/q:*[System' + $window + ']'
+    foreach ($log in 'Microsoft-Windows-CodeIntegrity/Operational', 'Microsoft-Windows-AppLocker/MSI and Script', 'Microsoft-Windows-AppLocker/EXE and DLL') {
+        $target = Join-Path $Folder (($log -replace '[/ ]', '_') + '.evtx')
+        & wevtutil.exe epl $log $target $timeQuery /ow:true 2>&1 | Out-Null
+    }
+    $msiQuery = '/q:*[System[Provider[@Name=''MsiInstaller'']]' + $window + ']'
+    & wevtutil.exe epl Application (Join-Path $Folder 'Application_MsiInstaller.evtx') $msiQuery /ow:true 2>&1 | Out-Null
     $keys = @{
         'Enrollments'              = 'HKLM\SOFTWARE\Microsoft\Enrollments'
         'Provisioning'             = 'HKLM\SOFTWARE\Microsoft\Provisioning'
@@ -4801,7 +4849,7 @@ function New-DiagZip {
     if ($zip -and (Test-Path -LiteralPath $zip)) { return $zip }
     $Job['Stage'] = Get-UiText 'LogCollecting'
     $folder = Join-Path $Job['OutputPath'] ($Job['BaseName'] + '-logs')
-    Invoke-LogCollection -Folder $folder | Out-Null
+    Invoke-LogCollection -Folder $folder -Days ([int]$Job['Days']) | Out-Null
     $Job['Stage'] = Get-UiText 'JobZipping'
     foreach ($path in $Job['JsonPath'], $Job['HtmlPath'], $Job['TxtPath']) {
         if ($path -and (Test-Path -LiteralPath $path)) { Copy-Item $path $folder -Force -ErrorAction SilentlyContinue }
@@ -4888,7 +4936,7 @@ function Start-DiagJob {
         Add-DiagLog $Ui $stage -NoDoEvents
     }
     $sync = [hashtable]::Synchronized(@{
-            Action = $Action; OutputPath = [string]$Ui.OutputPath; BaseName = [string]$Ui.BaseName
+            Action = $Action; Days = $Days; OutputPath = [string]$Ui.OutputPath; BaseName = [string]$Ui.BaseName
             JsonPath = [string]$Ui.JsonPath; HtmlPath = [string]$Ui.HtmlPath; TxtPath = [string]$Ui.TxtPath
             ZipPath = [string]$Ui.ZipPath; UploadUrl = [string]$Ui.UploadUrl; UploadTarget = [string]$Ui.UploadTarget
             SharePath = $SharePath; Credential = $Credential; NeedCredential = $false; AccessError = ''
@@ -5119,6 +5167,10 @@ $steps = @(
             $inOobe = ((Get-DeviceValue $device 'OOBEInProgress') -eq '1')
             $report['MdmEnrollment'] = @(Get-MdmEnrollment -NotJoined $notJoined -NotAssigned ($notJoined -and -not $profileAssigned) -Autopilot $autopilot -InOobe $inOobe)
             $enrolledNow = (@($report['MdmEnrollment'] | Where-Object { $_.ProviderID -eq 'MS DM Server' }).Count -gt 0)
+            # Not assigned, not enrolled, and not the unmanaged or not-assigned cases that explain it already.
+            if (-not $profileAssigned -and -not $enrolledNow -and -not $notJoined) {
+                Add-Finding -Id 'Autopilot.NoProfile' -Severity Warning -Area 'Autopilot'
+            }
             $report['EnrollmentAttempts'] = @(Get-EnrollmentAttempts)
             $failedAttempts = @($report['EnrollmentAttempts'] | Where-Object { $_.Failed })
             if ($failedAttempts.Count -gt 0) {
@@ -5154,7 +5206,7 @@ $steps = @(
             $report['MsiApps'] = @(Get-MsiAppState)
             $report['MsiInstallAttempts'] = @(Get-MsiInstallAttempts -Since $since -Max $MaxEventsPerLog -MsiApps $report['MsiApps'])
             $report['InstallerLog'] = @(Get-InstallerLogSummary -MsiApps $report['MsiApps'] -Attempts $report['MsiInstallAttempts'])
-            Add-ImeInstallFinding -Ime $report['Ime'] -MsiApps $report['MsiApps'] -Attempts $report['MsiInstallAttempts']
+            Add-ImeFindings -Ime $report['Ime'] -MsiApps $report['MsiApps'] -Attempts $report['MsiInstallAttempts']
             $report['Scripts'] = @(Get-ScriptState)
             $report['ImeLogErrors'] = @(Get-ImeLogErrors)
         }
@@ -5169,7 +5221,7 @@ $steps = @(
             $blocked = @($report['BlockedFiles'] | Where-Object { $_.Kind -eq 'Blocked' })
             if ($blocked.Count -gt 0 -and (Test-RecentProvisioning -Report $report)) {
                 $newestBlocked = $blocked | Select-Object -Last 1
-                Add-Finding -Id 'Security.FilesBlocked' -Severity Warning -Area 'Security' -Values @($blocked.Count, ('{0} {1}' -f $newestBlocked.Time, (Get-ShortText $newestBlocked.Message 200)))
+                Add-Finding -Id 'Security.FilesBlocked' -Severity Warning -Area 'Security' -Values @($blocked.Count, $Days, ('{0} {1}' -f $newestBlocked.Time, (Get-ShortText $newestBlocked.Message 200)))
             }
             $errorCodes = @(Get-EventErrorCodes -Events $events)
             $report['EventErrorCodes'] = $errorCodes
@@ -5373,7 +5425,7 @@ if ($runInThread) {
 
         if ($Collect) {
             $collectFolder = Join-Path $OutputPath "$baseName-logs"
-            Invoke-LogCollection -Folder $collectFolder
+            Invoke-LogCollection -Folder $collectFolder -Days $Days
             Copy-Item $jsonPath, $htmlPath, $txtPath $collectFolder -Force
             $zipPath = "$collectFolder.zip"
             Compress-Archive -Path (Join-Path $collectFolder '*') -DestinationPath $zipPath -Force
