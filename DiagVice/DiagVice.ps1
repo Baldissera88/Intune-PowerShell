@@ -240,6 +240,8 @@ $script:Text = @{
             VerdictSetupFailed = 'Setup failed'
             VerdictSetupRunning = 'Setup is running'
             VerdictSetupComplete = 'Setup is complete'
+            VerdictDeviceComplete = 'Device setup is complete'
+            VerdictDeviceCompleteText = 'The device phase finished. Account setup runs when the user signs in, unless it is turned off in the Enrollment Status Page profile.'
             VerdictAt = '{0}: {1}'
             VerdictProfile = 'Profile: {0}.'
             VerdictRunningText = 'Nothing is wrong so far.'
@@ -255,6 +257,8 @@ $script:Text = @{
             StateBlocked = 'blocked'
             StatePending = 'waiting'
             StateUnknown = 'no data'
+            StateSkipped = 'skipped'
+            LogWorkerFailed = 'The checks could not run in the background, running them in the window: {0}'
             StatusStarting = 'Starting...'
             StatusChecking = 'Checking: {0}...'
             StatusDone = '{0} checks done. {1} error(s), {2} warning(s), {3} note(s).'
@@ -411,7 +415,7 @@ $script:Text = @{
                 )
             }
             'Esp.StaleFailure' = @{
-                Message = 'The Enrollment Status Page stopped on an earlier failure ({0}), but the device has since been enrolled in Intune.'
+                Message = 'The Enrollment Status Page stopped on an earlier failure: {0}. The device has since been enrolled in Intune.'
                 Steps   = @(
                     'The Enrollment Status Page does not continue from this state. Reset the device and start Autopilot again.'
                     'If the same error comes back on a clean attempt, check the Intune license, the enrollment restrictions and old device records for this serial number.'
@@ -419,7 +423,7 @@ $script:Text = @{
                 )
             }
             'Esp.CategoryFailed' = @{
-                Message = 'The Enrollment Status Page category {0} failed.'
+                Message = 'The Enrollment Status Page failed in {0}.'
                 Steps   = @(
                     'Open "All details" and look at the ESP tracked items and the app lists for the item that failed.'
                     'Write down the name of the failing item.'
@@ -776,6 +780,7 @@ function Get-StateWord {
         'failed' { return Get-UiText 'StateFailed' $Language }
         'blocked' { return Get-UiText 'StateBlocked' $Language }
         'pending' { return Get-UiText 'StatePending' $Language }
+        'skipped' { return Get-UiText 'StateSkipped' $Language }
         default { return Get-UiText 'StateUnknown' $Language }
     }
 }
@@ -791,17 +796,7 @@ function Get-ErrorMeaning {
 
 function New-VerdictObject {
     param([string]$Tone, [string]$FindingId, [string]$Headline, [string]$Message, [string[]]$Steps = @())
-    $level = 'Green'
-    $neutral = $false
-    switch ($Tone) {
-        'error' { $level = 'Red' }
-        'warning' { $level = 'Yellow' }
-        'neutral' { $neutral = $true }
-        'active' { $neutral = $true }
-    }
     return [pscustomobject]@{
-        Level     = $level
-        Neutral   = $neutral
         Tone      = $Tone
         FindingId = $FindingId
         Headline  = $Headline
@@ -829,6 +824,11 @@ function Get-Verdict {
         $stage = [string]$Progress.Stage
         $groups = @($Progress.Groups | Where-Object { $null -ne $_ })
     }
+    # Not there yet is normal while waiting for sign-in or while setup runs.
+    $notYet = @()
+    if ($list | Where-Object { $_.Id -eq 'Mdm.WaitingForSignIn' }) { $notYet += 'Hybrid.NotDomainJoined' }
+    if ($stage -eq 'running') { $notYet += 'Mdm.NotEnrolled', 'Hybrid.NotDomainJoined' }
+    $errors = @($errors | Where-Object { $notYet -notcontains $_.Id })
     $profileName = Get-DeploymentValue $Deployment 'Autopilot profile'
     $profileText = ''
     if ($profileName) { $profileText = (Get-UiText 'VerdictProfile' $Language) -f $profileName }
@@ -836,7 +836,7 @@ function Get-Verdict {
     $unmanaged = $list | Where-Object { $_.Id -eq 'Mdm.Unmanaged' } | Select-Object -First 1
     if ($unmanaged -and $errors.Count -eq 0) {
         $text = Get-FindingText -Finding $unmanaged -Language $Language
-        return New-VerdictObject -Tone 'neutral' -FindingId $unmanaged.Id -Headline (Get-UiText 'VerdictUnmanaged' $Language) -Message $text.Message
+        return New-VerdictObject -Tone 'neutral' -FindingId $unmanaged.Id -Headline (Get-UiText 'VerdictUnmanaged' $Language) -Message $text.Message -Steps $text.Steps
     }
 
     $failedGroup = $groups | Where-Object { $_.State -eq 'failed' } | Select-Object -First 1
@@ -907,6 +907,9 @@ function Get-Verdict {
         return New-VerdictObject -Tone 'warning' -FindingId $top.Id -Headline (Get-UiText 'VerdictYellow' $Language) -Message $text.Message -Steps $text.Steps
     }
 
+    if ($stage -eq 'devicecomplete') {
+        return New-VerdictObject -Tone 'ok' -FindingId '' -Headline (Get-UiText 'VerdictDeviceComplete' $Language) -Message (Get-UiText 'VerdictDeviceCompleteText' $Language)
+    }
     $headlineKey = 'VerdictGreen'
     if ($stage -eq 'complete') { $headlineKey = 'VerdictSetupComplete' }
     return New-VerdictObject -Tone 'ok' -FindingId '' -Headline (Get-UiText $headlineKey $Language) -Message (Get-UiText 'VerdictGreenText' $Language)
@@ -1328,7 +1331,7 @@ $script:SetupGroups = @(
     }
 )
 
-# done, blocked, failed, pending or running, from the state strings of the Enrollment Status Page.
+# done, skipped, blocked, failed, pending, running or unknown, from the state strings of the Enrollment Status Page.
 function ConvertTo-SetupState {
     param([string]$Text)
     if ([string]::IsNullOrEmpty($Text)) { return 'pending' }
@@ -1336,8 +1339,10 @@ function ConvertTo-SetupState {
     if ($value -eq 'notstarted') { return 'pending' }
     if ($value.StartsWith('succe')) { return 'done' }
     if ($value.StartsWith('failedfrom')) { return 'blocked' }
-    if ($value.StartsWith('fail')) { return 'failed' }
-    return 'running'
+    if ($value.StartsWith('fail') -or $value.Contains('timeout') -or $value.Contains('timedout') -or $value.Contains('cancel')) { return 'failed' }
+    if ($value -eq 'inprogress' -or $value -eq 'running' -or $value -eq 'started' -or $value.Contains('progress')) { return 'running' }
+    if ($value -eq 'skipped' -or $value -eq 'notapplicable' -or $value -eq 'notrequired') { return 'skipped' }
+    return 'unknown'
 }
 
 # The text in the last parentheses of a status text, without the words that carry no information.
@@ -1350,18 +1355,21 @@ function Get-SetupDetail {
 }
 
 # Setup progress as the Enrollment Status Page shows it. $Values are the AutopilotSettings registry values, or $null.
+# RawState keeps the state string as stored, so a value that is not recognised can be seen in the report.
 function Get-SetupProgress {
-    param($Values)
+    param($Values, [bool]$AccountSkipped = $false)
     $groups = New-Object System.Collections.Generic.List[object]
     foreach ($layout in $script:SetupGroups) {
         $valueName = $layout.Key + 'Category.Status'
         $state = 'unknown'
+        $rawState = ''
         $statusText = ''
         $json = $null
         if ($null -ne $Values -and $Values.Contains($valueName)) {
             try {
                 $json = [string]$Values[$valueName] | ConvertFrom-Json -ErrorAction Stop
-                $state = ConvertTo-SetupState ([string]$json.categoryState)
+                $rawState = [string]$json.categoryState
+                $state = ConvertTo-SetupState $rawState
                 $statusText = [string]$json.categoryStatusText
             }
             catch { $json = $null }
@@ -1372,36 +1380,56 @@ function Get-SetupProgress {
             if ($null -ne $json) { $property = $json.PSObject.Properties[$layout.Key + '.' + $stepLayout.Key] }
             if ($null -eq $property -and $stepLayout.Optional) { continue }
             $stepState = 'pending'
+            $stepRaw = ''
             $detail = ''
             if ($null -ne $property -and $null -ne $property.Value) {
-                $stepState = ConvertTo-SetupState ([string]$property.Value.subcategoryState)
-                $detail = Get-SetupDetail ([string]$property.Value.subcategoryStatusText)
+                $stepRaw = [string]$property.Value.subcategoryState
+                $stepState = ConvertTo-SetupState $stepRaw
+                $stepText = [string]$property.Value.subcategoryStatusText
+                $detail = Get-SetupDetail $stepText
+                if ($stepText -like '*Working on it*') { $stepState = 'running' }
             }
             $steps.Add([pscustomobject]@{
-                    Key    = $layout.Key + '.' + $stepLayout.Key
-                    Name   = $stepLayout.Name
-                    State  = $stepState
-                    Detail = $detail
+                    Key      = $layout.Key + '.' + $stepLayout.Key
+                    Name     = $stepLayout.Name
+                    State    = $stepState
+                    RawState = $stepRaw
+                    Detail   = $detail
                 })
+        }
+        # The in-progress state string is not known for sure, so a group with finished and open steps is running.
+        if ($state -eq 'pending' -or $state -eq 'running' -or $state -eq 'unknown') {
+            $doneCount = @($steps | Where-Object { $_.State -eq 'done' }).Count
+            $runningCount = @($steps | Where-Object { $_.State -eq 'running' }).Count
+            $open = @($steps | Where-Object { $_.State -ne 'done' -and $_.State -ne 'skipped' })
+            if ($runningCount -gt 0 -or ($doneCount -gt 0 -and $open.Count -gt 0)) {
+                $state = 'running'
+                if ($runningCount -eq 0) { $open[0].State = 'running' }
+            }
         }
         $groups.Add([pscustomobject]@{
                 Key        = $layout.Key
                 Name       = $layout.Name
                 State      = $state
+                RawState   = $rawState
                 StatusText = $statusText
                 Steps      = $steps.ToArray()
             })
     }
+    $dp = $groups[0]
+    $ds = $groups[1]
+    $acc = $groups[2]
+    $dpDone = ($dp.State -eq 'done' -or $dp.State -eq 'skipped')
+    $dsDone = ($ds.State -eq 'done' -or $ds.State -eq 'skipped')
+    $asDone = ($acc.State -eq 'done' -or $acc.State -eq 'skipped')
+    $anyDone = @($groups | Where-Object { $_.State -eq 'done' -or $_.State -eq 'skipped' }).Count -gt 0
+    $anyRunning = @($groups | Where-Object { $_.State -eq 'running' }).Count -gt 0
     $stage = 'notstarted'
-    $known = @($groups | Where-Object { $_.State -ne 'unknown' })
     if (@($groups | Where-Object { $_.State -eq 'failed' }).Count -gt 0) { $stage = 'failed' }
-    elseif ($known.Count -gt 0) {
-        $done = @($known | Where-Object { $_.State -eq 'done' }).Count
-        $running = @($known | Where-Object { $_.State -eq 'running' }).Count
-        if ($running -gt 0) { $stage = 'running' }
-        elseif ($done -eq $known.Count) { $stage = 'complete' }
-        elseif ($done -gt 0) { $stage = 'running' }
-    }
+    elseif ($dpDone -and $dsDone -and $asDone) { $stage = 'complete' }
+    elseif ($dpDone -and $dsDone -and $AccountSkipped) { $stage = 'complete' }
+    elseif ($dpDone -and $dsDone -and $acc.State -ne 'running') { $stage = 'devicecomplete' }
+    elseif ($anyRunning -or $anyDone) { $stage = 'running' }
     return [pscustomobject]@{ Stage = $stage; Groups = $groups.ToArray() }
 }
 
@@ -1421,12 +1449,26 @@ function Get-ProfileValue {
     return ''
 }
 
+# The Intune enrollment row, or $null.
+function Get-IntuneEnrollment {
+    param($Enrollments)
+    return (@($Enrollments | Where-Object { $null -ne $_ -and $_.ProviderID -eq 'MS DM Server' }) | Select-Object -First 1)
+}
+
+# True when the Enrollment Status Page profile skips the account phase.
+function Test-AccountSkipped {
+    param($Enrollments)
+    $intune = Get-IntuneEnrollment $Enrollments
+    if (-not $intune -or -not $script:FirstSyncValues.ContainsKey([string]$intune.EnrollmentId)) { return $false }
+    return ((Get-FirstSyncNumber $script:FirstSyncValues[[string]$intune.EnrollmentId] 'SkipUserStatusPage') -eq 1)
+}
+
 function Get-FirstSyncNumber {
     param($Values, [string]$Name)
     if ($null -eq $Values -or -not $Values.Contains($Name)) { return $null }
     try { $number = [int64]$Values[$Name] }
     catch { return $null }
-    if ($number -eq 4294967295) { $number = -1 }
+    if ($number -eq 4294967295 -or $number -eq -1) { return $null }
     return $number
 }
 
@@ -1507,7 +1549,7 @@ function Get-DeploymentFacts {
     if (-not $entraId -and $null -ne $join -and $join['AzureAdJoined'] -eq 'YES') { $entraId = [string]$join['DeviceId'] }
     Add-FactRow $facts 'Entra device ID' $entraId
 
-    $intune = @($Report['MdmEnrollment'] | Where-Object { $null -ne $_ -and $_.ProviderID -eq 'MS DM Server' }) | Select-Object -First 1
+    $intune = Get-IntuneEnrollment $Report['MdmEnrollment']
     if ($intune) { Add-FactRow $facts 'Enrolled as' ([string]$intune.UPN) }
     if ($intune -and $script:FirstSyncValues.ContainsKey([string]$intune.EnrollmentId)) {
         $espText = Get-EspSettingsText $script:FirstSyncValues[[string]$intune.EnrollmentId]
@@ -1539,6 +1581,10 @@ function Get-EspCategoryStatus {
     foreach ($name in $values.Keys) {
         if ($name -notlike '*Category.Status') { continue }
         $category = $name -replace '\.Status$', ''
+        $groupName = $category
+        foreach ($layout in $script:SetupGroups) {
+            if ($category -eq ($layout.Key + 'Category')) { $groupName = $layout.Name }
+        }
         $state = ''
         $failedKey = ''
         $failedText = ''
@@ -1546,7 +1592,7 @@ function Get-EspCategoryStatus {
             $json = [string]$values[$name] | ConvertFrom-Json -ErrorAction Stop
             $state = [string]$json.categoryState
             foreach ($property in $json.PSObject.Properties) {
-                if (-not $failedKey -and $property.Value -and [string]$property.Value.subcategoryState -eq 'failed') {
+                if (-not $failedKey -and $property.Value -and (ConvertTo-SetupState ([string]$property.Value.subcategoryState)) -eq 'failed') {
                     $failedKey = [string]$property.Name
                     $failedText = [string]$property.Value.subcategoryStatusText
                 }
@@ -1560,9 +1606,9 @@ function Get-EspCategoryStatus {
             FailedStep = $failedText
             Raw        = Get-ShortText ([string]$values[$name]) 400
         }
-        if ($state -eq 'failed') {
-            $detail = $category
-            if ($failedText) { $detail = '{0}: {1}' -f $category, $failedText }
+        if ((ConvertTo-SetupState $state) -eq 'failed') {
+            $detail = $groupName
+            if ($failedText) { $detail = '{0}: {1}' -f $groupName, $failedText }
             Add-Finding -Id 'Esp.CategoryFailed' -Severity Error -Area 'ESP' -Values @($detail)
             # The page keeps an old enrollment failure even when a later attempt enrolled the device.
             if ($Enrolled -and $failedKey -like '*MdmEnrollment*') {
@@ -1600,8 +1646,9 @@ function Get-MdmEnrollment {
     param([bool]$Unmanaged, [bool]$NotJoined)
     $rows = @()
     $base = 'HKLM:\SOFTWARE\Microsoft\Enrollments'
-    if (-not (Test-Path $base)) { return $rows }
-    foreach ($key in Get-ChildItem $base -ErrorAction SilentlyContinue) {
+    $keys = @()
+    if (Test-Path $base) { $keys = @(Get-ChildItem $base -ErrorAction SilentlyContinue) }
+    foreach ($key in $keys) {
         $provider = $key.GetValue('ProviderID', $null)
         if (-not $provider) { continue }
         $id = $key.PSChildName
@@ -2196,6 +2243,8 @@ $script:DiagFonts = $null
 $script:SelfPath = ''
 $script:PaintError = ''
 $script:PaintErrorShown = $false
+$script:DwmUnavailable = $false
+$script:ThemeUnavailable = $false
 $script:DiagHeightSimple = 444
 $script:DiagHeightFull = 812
 $script:DiagRowHeight = 22
@@ -2204,7 +2253,7 @@ $script:DiagRowHeight = 22
 $script:DiagPalettes = @{
     Vice  = @{
         IsDark = $true
-        Bg = 0x120D26; Card = 0x1C1535; CardAlt = 0x251C45; Stroke = 0x0B0819; Divider = 0x352A60
+        Bg = 0x120D26; Card = 0x1C1535; CardAlt = 0x251C45; Divider = 0x352A60
         Text = 0xFFF5FD; Text2 = 0xE6D5F7; Text3 = 0xB39CD6
         Accent = 0xFF4FB4; AccentHover = 0xFF64BD; OnAccent = 0x1A0718; AccentSoft = 0x522353
         Hover = 0x301E44; Pressed = 0x271A3D; Field = 0x211A3F; FieldStroke = 0x3D3070
@@ -2213,7 +2262,7 @@ $script:DiagPalettes = @{
     }
     Light = @{
         IsDark = $false
-        Bg = 0xEEF1F6; Card = 0xFFFFFF; CardAlt = 0xF5F7FA; Stroke = 0xDCE1E8; Divider = 0xE6E9EF
+        Bg = 0xEEF1F6; Card = 0xFFFFFF; CardAlt = 0xF5F7FA; Divider = 0xE6E9EF
         Text = 0x111418; Text2 = 0x454B54; Text3 = 0x636A74
         Accent = 0x005FB8; AccentHover = 0x1F72C1; OnAccent = 0xFFFFFF; AccentSoft = 0xDBE9F5
         Hover = 0xF1F1F1; Pressed = 0xF7F7F7; Field = 0xFFFFFF; FieldStroke = 0xD0D5DD
@@ -2222,7 +2271,7 @@ $script:DiagPalettes = @{
     }
     Dark  = @{
         IsDark = $true
-        Bg = 0x191B20; Card = 0x24272D; CardAlt = 0x2C3037; Stroke = 0x131519; Divider = 0x363A42
+        Bg = 0x191B20; Card = 0x24272D; CardAlt = 0x2C3037; Divider = 0x363A42
         Text = 0xF5F7FA; Text2 = 0xD3D7DE; Text3 = 0xA2A8B2
         Accent = 0x60CDFF; AccentHover = 0x56B8E6; OnAccent = 0x000000; AccentSoft = 0x304857
         Hover = 0x31343A; Pressed = 0x2C2F34; Field = 0x2A2E35; FieldStroke = 0x3A3F48
@@ -2254,7 +2303,6 @@ function Initialize-DiagFonts {
     $bold = [System.Drawing.FontStyle]::Bold
     $fonts = @{}
     $fonts['Ui'] = New-Object System.Drawing.Font($regular, 9.75)
-    $fonts['Small'] = New-Object System.Drawing.Font($regular, 8.25)
     $fonts['Mono'] = New-Object System.Drawing.Font($mono, 9)
     if ($semi) {
         $fonts['UiSemi'] = New-Object System.Drawing.Font($semi, 9.75)
@@ -2298,8 +2346,12 @@ function Set-DiagTitleBar {
     try {
         if ($Form.IsDisposed -or -not $Form.IsHandleCreated) { return }
         if ($null -eq ('DiagViceNative.Dwm' -as [type])) {
-            if (-not $Dark) { return }
-            Add-Type -Namespace DiagViceNative -Name Dwm -ErrorAction Stop -MemberDefinition '[System.Runtime.InteropServices.DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr hwnd, int attribute, ref int value, int size);'
+            if (-not $Dark -or $script:DwmUnavailable) { return }
+            try { Add-Type -Namespace DiagViceNative -Name Dwm -ErrorAction Stop -MemberDefinition '[System.Runtime.InteropServices.DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr hwnd, int attribute, ref int value, int size);' }
+            catch {
+                $script:DwmUnavailable = $true
+                return
+            }
         }
         $value = 0
         if ($Dark) { $value = 1 }
@@ -2352,10 +2404,14 @@ function Show-DiagPaintError {
 function Set-DiagScrollTheme {
     param($Control)
     try {
-        if (-not [bool]$script:Palette['IsDark']) { return }
+        if (-not [bool]$script:Palette['IsDark'] -or $script:ThemeUnavailable) { return }
         if ($null -eq $Control -or $Control.IsDisposed -or -not $Control.IsHandleCreated) { return }
         if ($null -eq ('DiagViceNative.Theme' -as [type])) {
-            Add-Type -Namespace DiagViceNative -Name Theme -ErrorAction Stop -MemberDefinition '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, string idList);'
+            try { Add-Type -Namespace DiagViceNative -Name Theme -ErrorAction Stop -MemberDefinition '[System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr hwnd, string appName, string idList);' }
+            catch {
+                $script:ThemeUnavailable = $true
+                return
+            }
         }
         [void][DiagViceNative.Theme]::SetWindowTheme($Control.Handle, 'DarkMode_Explorer', $null)
     }
@@ -2364,7 +2420,7 @@ function Set-DiagScrollTheme {
 
 function Set-DiagScrollThemes {
     param($Ui)
-    foreach ($control in $Ui.List, $Ui.Detail, $Ui.StepsBox, $Ui.Log, $Ui.Facts) { Set-DiagScrollTheme -Control $control }
+    foreach ($control in $Ui.DetailsPanel, $Ui.List, $Ui.Detail, $Ui.StepsBox, $Ui.Log, $Ui.Facts) { Set-DiagScrollTheme -Control $control }
 }
 
 # A vertical scrollbar only when the text is taller than the box. Changing the style creates the window again, so the theme is applied again.
@@ -2373,7 +2429,7 @@ function Update-DiagScroll {
     if ($null -eq $Box -or $Box.IsDisposed) { return }
     $lines = $Box.GetLineFromCharIndex($Box.TextLength) + 1
     $wanted = 'None'
-    if (($lines * $Box.Font.Height) -gt $Box.ClientSize.Height) { $wanted = 'Vertical' }
+    if (($lines * $Box.Font.Height + 4) -gt $Box.ClientSize.Height) { $wanted = 'Vertical' }
     if ([string]$Box.ScrollBars -ne $wanted) {
         $Box.ScrollBars = $wanted
         Set-DiagScrollTheme -Control $Box
@@ -2405,7 +2461,9 @@ function Set-DiagFacts {
         $Box.SelectionColor = $script:Palette['Text']
         $Box.AppendText([string]$fact.Value)
     }
-    Update-DiagScroll -Box $Box
+    $Box.SelectionStart = 0
+    $Box.SelectionLength = 0
+    $Box.ScrollToCaret()
 }
 
 function Get-DiagTextHeight {
@@ -2422,6 +2480,7 @@ function Get-SetupStyle {
     switch ($State) {
         'running' { return @{ Glyph = [string][char]0x25B6; Key = 'Accent'; NameKey = 'Text' } }
         'done' { return @{ Glyph = [string][char]0x2713; Key = 'OkFg'; NameKey = 'Text2' } }
+        'skipped' { return @{ Glyph = [string][char]0x2713; Key = 'OkFg'; NameKey = 'Text2' } }
         'failed' { return @{ Glyph = [string][char]0x2715; Key = 'ErrFg'; NameKey = 'Text' } }
         default { return @{ Glyph = [string][char]0x25CB; Key = 'Text3'; NameKey = 'Text3' } }
     }
@@ -2479,7 +2538,7 @@ $script:DrawFindingCell = {
         for ($c = 0; $c -lt $e.ColumnIndex; $c++) { $left += $ctl.Columns[$c].Width }
         $width = $ctl.Columns[$e.ColumnIndex].Width
         $textRect = New-Object System.Drawing.Rectangle(($left + 8), $e.Bounds.Y, ($width - 12), $e.Bounds.Height)
-        $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix, EndEllipsis, NoPadding'
+        $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix, EndEllipsis'
         [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$e.SubItem.Text, $ctl.Font, $textRect, $script:Palette[$colors.Fore], $flags)
     }
     catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
@@ -2616,18 +2675,21 @@ function Show-ReportWindow {
         $grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = $palette['Text3']
         if ($key -eq 'Findings') {
             $grid.Add_DataBindingComplete({
-                    foreach ($gridRow in $this.Rows) {
-                        switch ([string]$gridRow.Cells['Severity'].Value) {
-                            'Error' {
-                                $gridRow.DefaultCellStyle.BackColor = $script:Palette['ErrBg']
-                                $gridRow.DefaultCellStyle.ForeColor = $script:Palette['ErrFg']
-                            }
-                            'Warning' {
-                                $gridRow.DefaultCellStyle.BackColor = $script:Palette['WarnBg']
-                                $gridRow.DefaultCellStyle.ForeColor = $script:Palette['WarnFg']
+                    try {
+                        foreach ($gridRow in $this.Rows) {
+                            switch ([string]$gridRow.Cells['Severity'].Value) {
+                                'Error' {
+                                    $gridRow.DefaultCellStyle.BackColor = $script:Palette['ErrBg']
+                                    $gridRow.DefaultCellStyle.ForeColor = $script:Palette['ErrFg']
+                                }
+                                'Warning' {
+                                    $gridRow.DefaultCellStyle.BackColor = $script:Palette['WarnBg']
+                                    $gridRow.DefaultCellStyle.ForeColor = $script:Palette['WarnFg']
+                                }
                             }
                         }
                     }
+                    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
                 })
         }
         if ($rows.Count -gt 0) {
@@ -2646,7 +2708,8 @@ function Show-ReportWindow {
     $form.Controls.Add($tabs)
     [void]$form.Handle
     Set-DiagTitleBar -Form $form -Dark ([bool]$palette['IsDark'])
-    [void]$form.ShowDialog()
+    try { [void]$form.ShowDialog() }
+    finally { $form.Dispose() }
 }
 
 function Get-VerdictKey {
@@ -2702,12 +2765,14 @@ function New-DiagWindow {
     for ($i = 0; $i -lt 3; $i++) {
         $glyph = New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 16 -Y 102 -W 20 -H 20 -Align 'TopCenter'
         $name = New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 40 -Y 102 -W 266 -H 20 -Align 'TopLeft'
+        $glyph.AutoEllipsis = $false
         $groupRows += @{ Glyph = $glyph; Name = $name }
     }
     $stepRows = @()
     for ($i = 0; $i -lt 5; $i++) {
         $glyph = New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 36 -Y 102 -W 20 -H 20 -Align 'TopCenter'
         $name = New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 60 -Y 102 -W 246 -H 20 -Align 'TopLeft'
+        $glyph.AutoEllipsis = $false
         $glyph.Visible = $false
         $name.Visible = $false
         $stepRows += @{ Glyph = $glyph; Name = $name }
@@ -2746,21 +2811,24 @@ function New-DiagWindow {
     # Details area below the buttons, shown when the form grows: deployment facts, findings, the selected finding and the log
     $details = New-DiagPanel -Parent $form -Back 'Bg' -X 0 -Y $script:DiagHeightSimple -W 780 -H ($script:DiagHeightFull - $script:DiagHeightSimple)
     $details.Visible = $false
+    $details.AutoScroll = $true
+    $details.AutoScrollMinSize = New-Object System.Drawing.Size(0, ($script:DiagHeightFull - $script:DiagHeightSimple))
     [void](New-DiagLabel -Parent $details -Font 'UiSemi' -Fore 'Text' -X 16 -Y 4 -W 300 -H 26 -Text (Get-UiText 'Deployment'))
-    $buttons['OpenReport'] = New-DiagButton -Parent $details -X 456 -Y 4 -W 150 -H 26
-    $buttons['AllDetails'] = New-DiagButton -Parent $details -X 614 -Y 4 -W 150 -H 26
+    $buttons['OpenReport'] = New-DiagButton -Parent $details -X 430 -Y 4 -W 150 -H 26
+    $buttons['AllDetails'] = New-DiagButton -Parent $details -X 588 -Y 4 -W 150 -H 26
     $buttons['OpenReport'].Text = Get-UiText 'BtnOpenReport'
     $buttons['AllDetails'].Text = Get-UiText 'BtnAllDetails'
     $buttons['OpenReport'].Enabled = $false
     $buttons['AllDetails'].Enabled = $false
-    $facts = New-DiagTextBox -Parent $details -Rich -X 16 -Y 32 -W 748 -H 112
+    $facts = New-DiagTextBox -Parent $details -Rich -X 16 -Y 32 -W 730 -H 112
+    $facts.ScrollBars = 'Vertical'
 
-    $strip = New-DiagPanel -Parent $details -Back 'Header' -X 16 -Y 150 -W 748 -H 20
-    foreach ($entry in @(@{ Key = 'ColSeverity'; X = 9; W = 70 }, @{ Key = 'ColArea'; X = 89; W = 90 }, @{ Key = 'ColFinding'; X = 189; W = 540 })) {
+    $strip = New-DiagPanel -Parent $details -Back 'Header' -X 16 -Y 150 -W 730 -H 20
+    foreach ($entry in @(@{ Key = 'ColSeverity'; X = 9; W = 70 }, @{ Key = 'ColArea'; X = 89; W = 90 }, @{ Key = 'ColFinding'; X = 189; W = 520 })) {
         [void](New-DiagLabel -Parent $strip -Font 'SmallSemi' -Back 'Header' -Fore 'Text3' -X $entry.X -Y 0 -W $entry.W -H 20 -Text (Get-UiText $entry.Key))
     }
     # Five whole rows: the row height is set by the image list, and the frame is exactly five rows plus its border.
-    $listFrame = New-DiagPanel -Parent $details -Back 'Divider' -X 16 -Y 170 -W 748 -H (5 * $script:DiagRowHeight + 2)
+    $listFrame = New-DiagPanel -Parent $details -Back 'Divider' -X 16 -Y 170 -W 730 -H (5 * $script:DiagRowHeight + 2)
     $listFrame.Padding = New-Object System.Windows.Forms.Padding(1)
     $list = New-Object System.Windows.Forms.ListView
     $list.Dock = 'Fill'
@@ -2780,7 +2848,7 @@ function New-DiagWindow {
     $list.SmallImageList = $rowImages
     [void]$list.Columns.Add('', 80)
     [void]$list.Columns.Add('', 100)
-    [void]$list.Columns.Add('', 546)
+    [void]$list.Columns.Add('', 528)
     Enable-DiagDoubleBuffer -Control $list
     $list.Add_DrawItem($script:DrawFindingItem)
     $list.Add_DrawSubItem($script:DrawFindingCell)
@@ -2789,8 +2857,8 @@ function New-DiagWindow {
             if ($state -and $this.SelectedItems.Count -gt 0) { Set-DiagBoxText -Box $state.Detail -Text ([string]$this.SelectedItems[0].Tag['Detail']) }
         })
     [void]$listFrame.Controls.Add($list)
-    $detail = New-DiagTextBox -Parent $details -X 16 -Y 288 -W 368 -H 76
-    $log = New-DiagTextBox -Parent $details -Font 'Mono' -Back 'Field' -Fore 'Text2' -Border 'FieldStroke' -X 392 -Y 288 -W 372 -H 76
+    $detail = New-DiagTextBox -Parent $details -X 16 -Y 288 -W 360 -H 76
+    $log = New-DiagTextBox -Parent $details -Font 'Mono' -Back 'Field' -Fore 'Text2' -Border 'FieldStroke' -X 384 -Y 288 -W 362 -H 76
 
     $form.CancelButton = $buttons['Close']
     $buttons['Close'].Add_Click({ $this.FindForm().Close() })
@@ -2805,6 +2873,7 @@ function New-DiagWindow {
     $buttons['Rerun'].Add_Click({ Start-DiagRerun -Ui ($this.FindForm().Tag) })
     $buttons['OpenReport'].Add_Click({
             $state = $this.FindForm().Tag
+            $state.Form.TopMost = $false
             try { Start-Process $state.HtmlPath -ErrorAction Stop }
             catch { Add-DiagLog $state (Get-UiText 'LogOpenFailed') }
         })
@@ -2835,13 +2904,14 @@ function New-DiagWindow {
                 }
                 Stop-DiagRunspace -Ui $state -Name 'Worker'
                 Stop-DiagRunspace -Ui $state -Name 'Job'
+                foreach ($item in $state.Tip, $state.RowImages) { if ($item) { $item.Dispose() } }
             }
         })
 
     $window = @{
         Form = $form; Computer = $Computer; Serial = $Serial
         SubLabel = $subLabel; Buttons = $buttons; SendVisible = $false
-        StepKeys = $StepKeys
+        StepKeys = $StepKeys; Tip = (New-Object System.Windows.Forms.ToolTip); RowImages = $rowImages
         StepStates = [string[]](@('pending') * @($StepKeys).Count); StepCounts = [int[]](@(0) * @($StepKeys).Count); ActiveIndex = -1
         GroupRows = $groupRows; StepRows = $stepRows; Pending = (Get-SetupProgress -Values $null); Progress = $null
         VerdictCard = $verdictCard; VerdictBar = $verdictBar; VerdictHeadline = $verdictHeadline; VerdictText = $verdictText
@@ -2867,17 +2937,37 @@ function New-DiagWindow {
     return $window
 }
 
-# The visible buttons share the 748 px row evenly.
+# Each button is as wide as its text needs, and the leftover width of the 748 px row is shared equally.
 function Set-DiagButtonLayout {
     param($Ui)
     $keys = @('Copy', 'Toggle', 'Collect', 'Usb')
     if ($Ui.SendVisible) { $keys += 'Send' }
     $keys += 'Rerun', 'Close'
     $gap = 8
-    $width = [int][math]::Floor((748 - $gap * ($keys.Count - 1)) / $keys.Count)
-    $x = 16
+    $widths = @()
+    $total = 0
     foreach ($key in $keys) {
-        $Ui.Buttons[$key].SetBounds($x, 402, $width, 32)
+        $button = $Ui.Buttons[$key]
+        $texts = @($button.Text)
+        if ($key -eq 'Toggle') { $texts = @((Get-UiText 'BtnShowDetails'), (Get-UiText 'BtnHideDetails')) }
+        $wide = 0
+        foreach ($text in $texts) { $wide = [math]::Max($wide, [System.Windows.Forms.TextRenderer]::MeasureText($text, $button.Font).Width) }
+        $widths += [math]::Max(72, $wide + 28)
+        $total += $widths[-1]
+    }
+    $free = 748 - $gap * ($keys.Count - 1)
+    $share = [int][math]::Floor(($free - $total) / $keys.Count)
+    $rest = $free - $total - $share * $keys.Count
+    if ($share -lt 0) {
+        $share = 0
+        $widths = @([int][math]::Floor($free / $keys.Count)) * $keys.Count
+        $rest = $free - $widths[0] * $keys.Count
+    }
+    $x = 16
+    for ($i = 0; $i -lt $keys.Count; $i++) {
+        $width = $widths[$i] + $share
+        if ($i -eq $keys.Count - 1) { $width += $rest }
+        $Ui.Buttons[$keys[$i]].SetBounds($x, 402, $width, 32)
         $x += $width + $gap
     }
 }
@@ -2886,21 +2976,25 @@ function Set-DiagDetails {
     param($Ui, [bool]$Visible)
     if ($Ui.Form.IsDisposed) { return }
     $Ui.DetailsVisible = $Visible
-    $Ui.DetailsPanel.Visible = $Visible
+    $area = [System.Windows.Forms.Screen]::FromControl($Ui.Form).WorkingArea
     $height = $script:DiagHeightSimple
     $key = 'BtnShowDetails'
     if ($Visible) {
-        $height = $script:DiagHeightFull
+        # On a low screen the details get less height and scroll.
+        $chrome = $Ui.Form.Height - $Ui.Form.ClientSize.Height
+        $height = [math]::Max($script:DiagHeightSimple + 150, [math]::Min($script:DiagHeightFull, $area.Height - $chrome))
+        $Ui.DetailsPanel.Height = $height - $script:DiagHeightSimple
         $key = 'BtnHideDetails'
     }
+    $Ui.DetailsPanel.Visible = $Visible
     $Ui.Form.ClientSize = New-Object System.Drawing.Size(780, $height)
-    $area = [System.Windows.Forms.Screen]::FromControl($Ui.Form).WorkingArea
     if ($Ui.Form.Bottom -gt $area.Bottom) { $Ui.Form.Top = [math]::Max($area.Top, $area.Bottom - $Ui.Form.Height) }
     $Ui.Buttons['Toggle'].Text = Get-UiText $key
     if ($Visible) {
-        foreach ($box in $Ui.Facts, $Ui.Detail, $Ui.Log) { Update-DiagScroll -Box $box }
+        foreach ($box in $Ui.Detail, $Ui.Log) { Update-DiagScroll -Box $box }
         Set-DiagScrollThemes -Ui $Ui
     }
+    Show-DiagPaintError -Ui $Ui
 }
 
 function Update-DiagSubtitle {
@@ -2917,46 +3011,61 @@ function Update-DiagDevice {
     Update-DiagSubtitle -Ui $Ui
 }
 
-# Places one row of the left column and returns its height. Long text wraps, so the row grows with it.
-function Set-DiagSetupRow {
-    param($Row, [string]$State, [string]$Text, [int]$Y)
-    $style = Get-SetupStyle $State
+# Height of a row of the left column: long text wraps, at most two lines.
+function Get-DiagRowHeight {
+    param($Row, [string]$Text)
     $measured = Get-DiagTextHeight -Text $Text -Font $Row.Name.Font -Width ($Row.Name.Width - 6)
-    $height = [math]::Max(20, $measured + 4)
+    return [math]::Min(38, [math]::Max(20, $measured + 4))
+}
+
+function Set-DiagSetupRow {
+    param($Row, [string]$State, [string]$Text, [int]$Y, [int]$Height, $Tip)
+    $style = Get-SetupStyle $State
     $Row.Glyph.Text = $style.Glyph
     $Row.Glyph.ForeColor = $script:Palette[$style.Key]
     $Row.Glyph.SetBounds($Row.Glyph.Left, $Y, $Row.Glyph.Width, 20)
     $Row.Name.Text = $Text
     $Row.Name.ForeColor = $script:Palette[$style.NameKey]
-    $Row.Name.SetBounds($Row.Name.Left, $Y, $Row.Name.Width, $height)
+    $Row.Name.SetBounds($Row.Name.Left, $Y, $Row.Name.Width, $Height)
+    $Tip.SetToolTip($Row.Name, $Text)
     $Row.Glyph.Visible = $true
     $Row.Name.Visible = $true
-    return $height
 }
 
-# The left column: the three groups of the Enrollment Status Page. Only the running or failed group shows its steps.
+# The left column: the three groups of the Enrollment Status Page. Only the failed group, or else the running one, shows its steps.
 function Update-DiagSetup {
     param($Ui)
     if ($Ui.Form.IsDisposed) { return }
     $progress = $Ui.Progress
     if (-not $Ui.Done -or $null -eq $progress) { $progress = $Ui.Pending }
-    foreach ($row in $Ui.StepRows) {
+    foreach ($row in @($Ui.GroupRows) + @($Ui.StepRows)) {
         $row.Glyph.Visible = $false
         $row.Name.Visible = $false
     }
+    $expand = @($progress.Groups) | Where-Object { $_.State -eq 'failed' } | Select-Object -First 1
+    if (-not $expand) { $expand = @($progress.Groups) | Where-Object { $_.State -eq 'running' } | Select-Object -First 1 }
+    $limit = 356
     $y = 102
     $groupIndex = 0
+    $stepIndex = 0
     foreach ($group in @($progress.Groups)) {
         if ($null -eq $group -or $groupIndex -ge @($Ui.GroupRows).Count) { continue }
-        $y += (Set-DiagSetupRow -Row $Ui.GroupRows[$groupIndex] -State $group.State -Text ([string]$group.Name) -Y $y) + 2
+        $row = $Ui.GroupRows[$groupIndex]
+        $height = Get-DiagRowHeight -Row $row -Text ([string]$group.Name)
+        if ($y + $height -gt $limit) { break }
+        Set-DiagSetupRow -Row $row -State $group.State -Text ([string]$group.Name) -Y $y -Height $height -Tip $Ui.Tip
+        $y += $height + 2
         $groupIndex++
-        if ($group.State -ne 'running' -and $group.State -ne 'failed') { continue }
-        $stepIndex = 0
+        if (-not $expand -or $group.Key -ne $expand.Key) { continue }
         foreach ($step in @($group.Steps)) {
             if ($stepIndex -ge @($Ui.StepRows).Count) { break }
             $text = [string]$step.Name
             if ($step.Detail) { $text = '{0} ({1})' -f $step.Name, $step.Detail }
-            $y += (Set-DiagSetupRow -Row $Ui.StepRows[$stepIndex] -State $step.State -Text $text -Y $y) + 2
+            $row = $Ui.StepRows[$stepIndex]
+            $height = Get-DiagRowHeight -Row $row -Text $text
+            if ($y + $height -gt $limit) { break }
+            Set-DiagSetupRow -Row $row -State $step.State -Text $text -Y $y -Height $height -Tip $Ui.Tip
+            $y += $height + 2
             $stepIndex++
         }
     }
@@ -3072,6 +3181,7 @@ function Update-DiagView {
         Update-DiagFindings -Ui $Ui
     }
     finally { $Ui.Form.ResumeLayout($true) }
+    Show-DiagPaintError -Ui $Ui
 }
 
 function Reset-DiagRun {
@@ -3217,9 +3327,9 @@ function Show-DiagResults {
     $Ui.Done = $true
     Update-DiagView -Ui $Ui
 
-    $reportExists = ($HtmlPath -and (Test-Path $HtmlPath))
+    $reportExists = ($HtmlPath -and (Test-Path -LiteralPath $HtmlPath))
     if ($reportExists) { Add-DiagLog $Ui ((Get-UiText 'LogReport') -f $HtmlPath) }
-    if ($TxtPath -and (Test-Path $TxtPath)) { Add-DiagLog $Ui ((Get-UiText 'LogTicketFile') -f $TxtPath) }
+    if ($TxtPath -and (Test-Path -LiteralPath $TxtPath)) { Add-DiagLog $Ui ((Get-UiText 'LogTicketFile') -f $TxtPath) }
     if ($Ui.Form.IsDisposed) { return }
     $Ui.Buttons['OpenReport'].Enabled = [bool]$reportExists
     $Ui.Buttons['AllDetails'].Enabled = $true
@@ -3250,6 +3360,7 @@ function Start-DiagRerun {
     $Ui.PrevStates = $Ui.StepStates.Clone()
     $Ui.Done = $false
     $Ui.Rerun = $true
+    $Ui.DeviceApplied = $false
     $Ui.WorkerResult = $null
     $Ui.WorkerError = ''
     $Ui.WorkerFinished = $false
@@ -3307,6 +3418,8 @@ function Add-DiagLog {
     if ($Ui.Form.IsDisposed) { return }
     $Ui.Log.AppendText(('{0}  {1}' -f (Get-Date -Format 'HH:mm:ss'), $Text) + "`r`n")
     Update-DiagScroll -Box $Ui.Log
+    $Ui.Log.SelectionStart = $Ui.Log.TextLength
+    $Ui.Log.ScrollToCaret()
     if (-not $NoDoEvents) { [System.Windows.Forms.Application]::DoEvents() }
 }
 
@@ -3388,7 +3501,7 @@ function Copy-DiagToUsb {
     $target = Join-Path ($letter + '\') 'DiagVice'
     New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
     foreach ($file in $Files) {
-        if ($file -and (Test-Path $file)) { Copy-Item $file $target -Force -ErrorAction Stop }
+        if ($file -and (Test-Path -LiteralPath $file)) { Copy-Item $file $target -Force -ErrorAction Stop }
     }
     return $target
 }
@@ -3507,7 +3620,9 @@ function Update-DiagJob {
         try {
             Stop-DiagRunspace -Ui $Ui -Name 'Job'
             Add-DiagLog $Ui ([string]$_.Exception.Message) -NoDoEvents
-            foreach ($key in 'Collect', 'Usb') { $Ui.Buttons[$key].Enabled = $true }
+            $Ui.Buttons['Collect'].Enabled = (-not $Ui.ZipPath)
+            $Ui.Buttons['Usb'].Enabled = $true
+            if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
             $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
         }
         catch { }
@@ -3545,6 +3660,7 @@ function Complete-DiagJob {
     if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
     $Ui.Buttons['Rerun'].Enabled = [bool]$Ui.WorkerParameters
     Update-DiagStatus -Ui $Ui
+    Show-DiagPaintError -Ui $Ui
 }
 
 # Main
@@ -3639,7 +3755,8 @@ $steps = @(
     @{ Key = 'Hybrid'; Action = { $report['Hybrid'] = Get-HybridJoinState -ProfileIsHybrid $profileIsHybrid -Device $device } }
     @{ Key = 'Tpm'; Action = { $report['Tpm'] = Get-TpmInfo -AttestationRequired $selfDeploying } }
     @{ Key = 'Mdm'; Action = {
-            $unmanaged = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO' -and -not $autopilot.Contains('CloudAssignedTenantId'))
+            $hasProfile = ($autopilot.Contains('CloudAssignedTenantId') -or $autopilot.Contains('Cache.CloudAssignedTenantId'))
+            $unmanaged = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO' -and -not $hasProfile)
             $notJoined = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO')
             $report['MdmEnrollment'] = @(Get-MdmEnrollment -Unmanaged $unmanaged -NotJoined $notJoined)
             $enrolledNow = (@($report['MdmEnrollment'] | Where-Object { $_.ProviderID -eq 'MS DM Server' }).Count -gt 0)
@@ -3655,9 +3772,9 @@ $steps = @(
     }
     @{ Key = 'Esp'; Action = {
             $espValues = Get-RegistryValues 'HKLM:\SOFTWARE\Microsoft\Provisioning\AutopilotSettings'
-            $report['SetupProgress'] = Get-SetupProgress -Values $espValues
+            $report['SetupProgress'] = Get-SetupProgress -Values $espValues -AccountSkipped (Test-AccountSkipped $report['MdmEnrollment'])
             $report['EspCategories'] = @(Get-EspCategoryStatus -Values $espValues -Enrolled $enrolledNow)
-            $espFailed = (@($report['EspCategories'] | Where-Object { "$($_.State)" -eq 'failed' }).Count -gt 0)
+            $espFailed = ($report['SetupProgress'].Stage -eq 'failed')
             $appNames = Get-ImeAppNames
             $report['EspTracking'] = @(Get-EspTracking -NameMap $appNames -EspFailed $espFailed)
             $report['EspExpectedItems'] = @(Get-EspExpectedItems)
@@ -3720,7 +3837,10 @@ if ($ui) {
             Start-DiagWorker -Ui $ui -ScriptPath $PSCommandPath -Parameters $workerParameters
             $workerStarted = $true
         }
-        catch { Stop-DiagRunspace -Ui $ui -Name 'Worker' }
+        catch {
+            Stop-DiagRunspace -Ui $ui -Name 'Worker'
+            $ui.WorkerError = [string]$_.Exception.Message
+        }
     }
     if ($workerStarted) {
         $runInThread = $false
@@ -3738,6 +3858,8 @@ if ($ui) {
         Stop-DiagRunspace -Ui $ui -Name 'Worker'
     }
 }
+
+if ($ui -and $runInThread -and $ui.WorkerError) { Add-DiagLog $ui ((Get-UiText 'LogWorkerFailed') -f $ui.WorkerError) }
 
 if ($runInThread) {
     $stepIndex = 0
@@ -3774,7 +3896,7 @@ if ($runInThread) {
     if (-not $ui -and -not $WorkerState) { Write-Progress -Activity $BrandTitle -Completed }
 
     $order = @{ Error = 0; Warning = 1; Info = 2 }
-    $findings = @($script:Findings | Sort-Object { $order[$_.Severity] }, Priority, Area, Id)
+    $sortedFindings = @($script:Findings | Sort-Object { $order[$_.Severity] }, Priority, Area, Id)
     $progress = $report['SetupProgress']
     if ($null -eq $progress) {
         $progress = Get-SetupProgress -Values $null
@@ -3782,11 +3904,9 @@ if ($runInThread) {
     }
     try { $report['Deployment'] = @(Get-DeploymentFacts -Report $report) }
     catch { $report['Deployment'] = @() }
-    $verdict = Get-Verdict -Findings $findings -Progress $progress -Deployment $report['Deployment'] -Language $script:Lang
-    $report['Findings'] = @(Get-FindingRows -Findings $findings -Language $script:Lang)
+    $verdict = Get-Verdict -Findings $sortedFindings -Progress $progress -Deployment $report['Deployment'] -Language $script:Lang
+    $report['Findings'] = @(Get-FindingRows -Findings $sortedFindings -Language $script:Lang)
     $report['Verdict'] = [ordered]@{
-        Level     = $verdict.Level
-        Neutral   = $verdict.Neutral
         Tone      = $verdict.Tone
         FindingId = $verdict.FindingId
         Headline  = $verdict.Headline
@@ -3819,7 +3939,7 @@ if ($runInThread) {
     Write-Section 'Event timeline, warnings and errors (latest 25)' ($events | Where-Object { $_.LevelId -in 1, 2, 3 } | Select-Object -Last 25 | Select-Object Time, Log, Id, Message)
     Write-Section 'Error codes in events' $errorCodes
 
-    Write-ConsoleFindings -Findings $findings -Verdict $verdict -Progress $progress -Language $script:Lang
+    Write-ConsoleFindings -Findings $sortedFindings -Verdict $verdict -Progress $progress -Language $script:Lang
 
     # Reports
 
@@ -3856,7 +3976,7 @@ if ($runInThread) {
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>DiagVice</title><style>$style</style></head><body>$body</body></html>" |
             Out-File -FilePath $htmlPath -Encoding utf8
 
-        Get-TicketText -Report $report -Findings $findings -Progress $progress -ReportPath $htmlPath -Language $script:Lang |
+        Get-TicketText -Report $report -Findings $sortedFindings -Progress $progress -ReportPath $htmlPath -Language $script:Lang |
             Out-File -FilePath $txtPath -Encoding utf8
 
         if (-not $WorkerState) {
@@ -3889,7 +4009,7 @@ if ($runInThread) {
     if ($WorkerState) {
         $WorkerState['Result'] = @{
             Report   = $report
-            Findings = $findings
+            Findings = $sortedFindings
             Progress = $progress
             Titles   = $titles
             HtmlPath = $htmlPath
@@ -3903,7 +4023,7 @@ if ($runInThread) {
 
 if ($workerResult) {
     $report = $workerResult['Report']
-    $findings = @($workerResult['Findings'])
+    $sortedFindings = @($workerResult['Findings'])
     $progress = $workerResult['Progress']
     $titles = $workerResult['Titles']
     $htmlPath = $workerResult['HtmlPath']
@@ -3916,7 +4036,7 @@ if ($ui -and $ui.Form.IsDisposed) {
     Write-Host (Get-UiText 'ConsoleWindowClosed')
 }
 elseif ($ui) {
-    Show-DiagResults -Ui $ui -Report $report -Titles $titles -Findings $findings -Progress $progress -HtmlPath $htmlPath -JsonPath $jsonPath -TxtPath $txtPath -OutputPath $OutputPath -BaseName $baseName -UploadAddress $uploadAddress -UploadCheck $uploadCheck
+    Show-DiagResults -Ui $ui -Report $report -Titles $titles -Findings $sortedFindings -Progress $progress -HtmlPath $htmlPath -JsonPath $jsonPath -TxtPath $txtPath -OutputPath $OutputPath -BaseName $baseName -UploadAddress $uploadAddress -UploadCheck $uploadCheck
 
     # A real message loop gives immediate hover and click response. The polling loop is the fallback.
     $loopRan = $false

@@ -22,7 +22,7 @@ The main window is all you normally need.
 
 | Part | What it tells you |
 |---|---|
-| Left column | The three groups of the Enrollment Status Page, as the user sees them: Device preparation, Device setup and Account setup. A hollow circle is waiting, a triangle is running, a check mark is done and a cross is failed. The group that is running or has failed opens and shows its steps. |
+| Left column | The three groups of the Enrollment Status Page, as the user sees them: Device preparation, Device setup and Account setup. A hollow circle is waiting, a triangle is running, a check mark is done and a cross is failed. The group that has failed, or else the one that is running, opens and shows its steps. |
 | Verdict card | The headline and the sentence under it tell you what is going on. See the list below. |
 | Do this now | The steps to take, in order. Follow them from the top. |
 
@@ -30,7 +30,8 @@ The verdict is one of these:
 
 - **Setup failed** (red). A step of the Enrollment Status Page failed. The sentence names the group, the step and the error code with its meaning. Follow the steps.
 - **A problem was found** (red). Something is wrong that is not a failed setup step, for example no Intune enrollment or an expired certificate. Follow the steps.
-- **Setup is running** (accent colour). Nothing is wrong so far. The sentence says which step is running, and the profile name when it is known. Wait, and press **Run again** to follow it. If nothing has moved after 30 minutes, hand the case over.
+- **Setup is running** (accent colour). Nothing is wrong so far. The sentence says which step is running, and the profile name when it is known. Wait, and press **Run again** to follow it. A device that is not enrolled or joined yet is normal at this point and is not reported as a problem. If nothing has moved after 30 minutes, hand the case over.
+- **Device setup is complete** (green). The device phase finished. Account setup runs when the user signs in, unless the Enrollment Status Page profile turns it off. Nothing to do yet.
 - **Things to check** (amber). Setup is not failing, but there are warnings. The sentence is the most likely one. They are all listed under **Show details**.
 - **Setup is complete** or **No problems found** (green). Nothing was found.
 
