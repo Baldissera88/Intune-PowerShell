@@ -3052,7 +3052,10 @@ function Set-DetailGridLayout {
     if ($null -ne $hidden) { $hidden.Visible = $false }
     $shown = @($Grid.Columns | Where-Object { $_.Visible })
     $shown[-1].AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::NotSet
-    $Grid.AutoResizeColumns([System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::DisplayedCells)
+    # Small tables are measured in full; large ones (the event timeline) only by the rows on screen.
+    $mode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::AllCells
+    if ($Grid.Rows.Count -gt 300) { $mode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::DisplayedCells }
+    $Grid.AutoResizeColumns($mode)
     foreach ($column in $shown) {
         if ($column.Width -gt 420) { $column.Width = 420 }
     }
