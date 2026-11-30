@@ -212,6 +212,7 @@ $script:FindingPriority = @{
     'Esp.ItemFailed'                 = 62
     'Esp.ItemInProgress'             = 66
     'Apps.Win32Failed'               = 70
+    'Apps.Win32FailedOld'            = 94
     'Apps.MsiFailed'                 = 72
     'Scripts.PlatformFailed'         = 80
     'Ime.ServiceNotRunning'          = 84
@@ -507,7 +508,14 @@ $script:Text = @{
                 Message = 'The Win32 app {0} failed (enforcement state {2}).'
                 Steps   = @(
                     'Write down the error: {3}.'
-                    'Send the report to second-line support and mention the app id {1}.'
+                    'Send the report to second-line support and mention the app id {1}. The app can be found in Intune under Apps by searching for the id.'
+                )
+            }
+            'Apps.Win32FailedOld' = @{
+                Message = 'An old failure is stored for a Win32 app that is not in the current app list from Intune (app id {1}, {3}).'
+                Steps   = @(
+                    'Nothing to do if the app was removed or is no longer assigned.'
+                    'To see which app it was, search for the app id in Intune under Apps.'
                 )
             }
             'Scripts.PlatformFailed' = @{
@@ -1871,7 +1879,13 @@ function Get-Win32AppState {
             }
             if ($phase -eq 'Error') {
                 $appLabel = if ($name) { $name } else { $appId }
-                Add-Finding -Id 'Apps.Win32Failed' -Severity Error -Area 'Apps' -Values @($appLabel, $appId, $enforcementState, (Resolve-ErrorCode $errorCode))
+                # The name map holds the apps Intune currently sends. A failed app outside it is a leftover.
+                if (-not $name -and $NameMap.Count -gt 0) {
+                    Add-Finding -Id 'Apps.Win32FailedOld' -Severity Info -Area 'Apps' -Values @($appLabel, $appId, $enforcementState, (Resolve-ErrorCode $errorCode))
+                }
+                else {
+                    Add-Finding -Id 'Apps.Win32Failed' -Severity Error -Area 'Apps' -Values @($appLabel, $appId, $enforcementState, (Resolve-ErrorCode $errorCode))
+                }
             }
         }
     }
