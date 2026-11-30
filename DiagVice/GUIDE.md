@@ -35,7 +35,9 @@ The verdict is one of these:
 - **Things to check** (amber). Setup is not failing, but there are warnings. The sentence is the most likely one. They are all listed under **Show details**.
 - **Setup is complete** or **No problems found** (green). Nothing was found.
 
-Grey cards are not problems: **Waiting for sign-in** means the profile is downloaded and the user has not signed in yet, and **This device is not managed** means there is nothing to diagnose. Error codes found in the event logs are only notes in the list and never decide the verdict by themselves. When setup failed on a device provisioned in the last 48 hours, the sentence also mentions network errors found there.
+Grey cards are not problems: **Waiting for sign-in** means the profile is downloaded and the user has not signed in yet, **No Autopilot profile** means the device is not registered in Autopilot (or its registration was removed), so Windows shows its standard sign-in page, and **This device is not managed** means there is nothing to diagnose. Error codes found in the event logs are only notes in the list and never decide the verdict by themselves. When setup failed on a device provisioned in the last 48 hours, the sentence also mentions network errors found there.
+
+When setup stops at "Preparing your device for mobile management", DiagVice now says whether the Intune Management Extension failed to install, and how often and with which error. The log package then contains the installer log of the extension and the Code Integrity, AppLocker and installer events, so second-line support can see why. The package can contain file paths from blocked-file events.
 
 **Show details** unfolds the part for second-line support below the buttons:
 
