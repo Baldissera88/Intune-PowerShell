@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.4.0
+.VERSION 1.5.0
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,9 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.5.0 The window has the layout of 1.3 again (checks on the left, verdict, phases and steps on the
+      right, details folding out below) with the Vice colours. No tabs. Log collection, USB copy and
+      upload run in a second runspace, so the window no longer freezes while they work.
 1.4.0 New window in the style of the other Vice tools: stat cards, tabs (Overview, Findings, Checks, Log),
       English only: the other four languages were removed to keep the script small.
       three themes (Vice, Light, Dark; -Theme) and language and theme menus in the header.
@@ -58,9 +61,8 @@
     Works in OOBE (Shift+F10) and in the full OS. No modules and no Graph access needed.
     App names are resolved offline from the IME logs.
 
-    Gives a verdict in plain language with the steps to take, in Danish, English, German,
-    French or Italian, and writes an HTML report, a JSON report and a plain-text summary for
-    tickets to the output folder.
+    Gives a verdict in plain language with the steps to take, and writes an HTML report, a
+    JSON report and a plain-text summary for tickets to the output folder.
     Run elevated.
 
 .PARAMETER OutputPath
@@ -81,15 +83,15 @@
 .PARAMETER Console
     Do not open the window; write everything to the console. The window is the default: it shows
     live progress per check, a verdict with the steps to take, the phases of the Autopilot flow,
-    tabs for the findings, the checks and the log, and buttons to copy a summary to a ticket and
-    to collect logs. The console is also
-    used automatically when the session is not interactive or the window cannot be opened.
+    buttons to copy a summary to a ticket and to collect logs, and details (findings, log) that
+    fold out below. The console is also used automatically when the session is not interactive
+    or the window cannot be opened.
 
 .PARAMETER Gui
     Kept for compatibility. The window is already the default.
 
 .PARAMETER Advanced
-    Open the window on the Findings tab instead of the Overview tab.
+    Open the window with the details already shown.
 
 .PARAMETER UploadUrl
     Azure Blob Storage container address with a SAS token, used by "Send to support" and by
@@ -101,11 +103,16 @@
     Kept for compatibility. The tool is English only.
 
 .PARAMETER Theme
-    Colours of the window: Vice (default), Light or Dark. Can also be changed with the Theme button
-    in the window. Nothing is saved between runs.
+    Colours of the window: Vice (default), Light or Dark. Nothing is saved between runs.
 
 .PARAMETER PassThru
     Return the report object to the pipeline.
+
+.PARAMETER JobState
+    Internal. A synchronized hashtable passed by the window, which runs log collection, the USB copy
+    and the upload in a second runspace by starting this script with -JobState. The script then does
+    only the requested action, without a window and without checks, and writes its stage and result
+    into the hashtable. Not meant to be used by hand.
 
 .PARAMETER WorkerState
     Internal. A synchronized hashtable passed by the window, which runs the checks in a second runspace
@@ -135,7 +142,8 @@ param(
     [ValidateSet('auto', 'da', 'en', 'de', 'fr', 'it')][string]$Language = 'auto',
     [ValidateSet('Vice', 'Light', 'Dark')][string]$Theme = 'Vice',
     [switch]$PassThru,
-    [hashtable]$WorkerState
+    [hashtable]$WorkerState,
+    [hashtable]$JobState
 )
 
 $script:Findings = New-Object System.Collections.Generic.List[object]
@@ -168,8 +176,6 @@ $script:KnownErrors = @{
 }
 
 $script:Lang = 'en'
-$script:LanguageCodes = @('en')
-$script:LanguageNames = @('English')
 
 # Lower number = more likely the root cause. Info findings and event codes come last.
 $script:FindingPriority = @{
@@ -255,17 +261,14 @@ $script:Text = @{
             BtnCollect = 'Collect logs'
             BtnOpenReport = 'Open report'
             BtnAllDetails = 'All details'
-            TabOverview = 'Overview'
-            TabFindings = 'Findings'
-            TabChecks = 'Checks'
-            TabLog = 'Log'
-            StatErrors = 'Errors'
-            StatWarnings = 'Warnings'
-            StatInfo = 'Info'
-            NeedsLook = 'Needs a look'
-            BtnOpen = 'Open'
-            BtnTheme = 'Theme'
-            BtnLanguage = 'Language'
+            BtnShowDetails = 'Show details'
+            BtnHideDetails = 'Hide details'
+            BtnClose = 'Close'
+            ColSeverity = 'Severity'
+            ColArea = 'Area'
+            ColFinding = 'Finding'
+            Version = 'Version'
+            By = 'by'
             SelectFinding = 'Select a finding to see what to do.'
             NoFindings = 'No problems detected.'
             SerialNumber = 'Serial number'
@@ -274,6 +277,9 @@ $script:Text = @{
             LogTicketFile = 'Ticket text: {0}'
             LogOpenFailed = 'Could not open the report here. Use All details instead.'
             LogCollecting = 'Collecting logs, this takes a minute...'
+            JobZipping = 'Compressing the logs...'
+            JobUsb = 'Copying to the USB drive...'
+            JobElapsed = '{0} ({1} s)'
             LogCollected = 'Logs: {0}'
             LogCollectFailed = 'Collection failed: {0}'
             LogCopied = 'The summary was copied to the clipboard.'
@@ -625,16 +631,6 @@ function Add-Finding {
         })
 }
 
-function Get-FindingCounts {
-    $counts = @{ Error = 0; Warning = 0; Info = 0 }
-    foreach ($finding in $script:Findings) {
-        if ($null -eq $finding) { continue }
-        $severity = [string]$finding.Severity
-        if ($counts.ContainsKey($severity)) { $counts[$severity]++ }
-    }
-    return $counts
-}
-
 # Worker mode: progress for the window, written into the synchronized hashtable.
 function Set-WorkerProgress {
     param([hashtable]$State, [int]$Index, [string]$StepState, [int]$FindingCount)
@@ -642,12 +638,20 @@ function Set-WorkerProgress {
     $counts = ([int[]]$State['StepCounts']).Clone()
     $states[$Index] = $StepState
     if ($StepState -ne 'active') { $counts[$Index] = $FindingCount }
-    $totals = Get-FindingCounts
     $State['StepCounts'] = $counts
-    $State['ErrorCount'] = $totals['Error']
-    $State['WarningCount'] = $totals['Warning']
-    $State['InfoCount'] = $totals['Info']
     $State['States'] = $states
+}
+
+# State of a finished step from the findings it added: done, warning or error.
+function Get-StepState {
+    param([int]$From)
+    $state = 'done'
+    for ($i = $From; $i -lt $script:Findings.Count; $i++) {
+        $severity = [string]$script:Findings[$i].Severity
+        if ($severity -eq 'Error') { return 'error' }
+        if ($severity -eq 'Warning') { $state = 'warning' }
+    }
+    return $state
 }
 
 function Get-UiText {
@@ -1920,8 +1924,11 @@ function ConvertTo-HtmlSection {
 $script:ThemeName = 'Vice'
 $script:Palette = $null
 $script:DiagFonts = $null
+$script:SelfPath = ''
 $script:PaintError = ''
 $script:PaintErrorShown = $false
+$script:DiagHeightSimple = 438
+$script:DiagHeightFull = 720
 
 # Colours of the Vice family as 0xRRGGBB. Derived values are plain colours.
 $script:DiagPalettes = @{
@@ -1988,14 +1995,12 @@ function Initialize-DiagFonts {
         $fonts['SmallSemi'] = New-Object System.Drawing.Font($regular, 8.25, $bold)
     }
     if ($display) {
-        $fonts['Title'] = New-Object System.Drawing.Font($display, 14)
+        $fonts['Title'] = New-Object System.Drawing.Font($display, 18)
         $fonts['Headline'] = New-Object System.Drawing.Font($display, 11.5)
-        $fonts['Number'] = New-Object System.Drawing.Font($display, 15)
     }
     else {
-        $fonts['Title'] = New-Object System.Drawing.Font($regular, 14, $bold)
+        $fonts['Title'] = New-Object System.Drawing.Font($regular, 18, $bold)
         $fonts['Headline'] = New-Object System.Drawing.Font($regular, 11.5, $bold)
-        $fonts['Number'] = New-Object System.Drawing.Font($regular, 15, $bold)
     }
     $script:DiagFonts = $fonts
 }
@@ -2034,40 +2039,6 @@ function Set-DiagTitleBar {
     catch { }
 }
 
-function Measure-DiagText {
-    param([string]$Text, [string]$FontKey = 'Ui', [int]$Width = 0)
-    $flags = [System.Windows.Forms.TextFormatFlags]'NoPadding, NoPrefix'
-    $limit = 100000
-    if ($Width -gt 0) {
-        $flags = [System.Windows.Forms.TextFormatFlags]'NoPadding, NoPrefix, WordBreak'
-        $limit = $Width
-    }
-    $proposed = New-Object System.Drawing.Size($limit, 100000)
-    return [System.Windows.Forms.TextRenderer]::MeasureText($Text, $script:DiagFonts[$FontKey], $proposed, $flags)
-}
-
-function New-DiagRoundPath {
-    param([System.Drawing.RectangleF]$Rect, [single]$Radius)
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    [single]$d = $Radius * 2
-    if ($d -gt $Rect.Height) { $d = $Rect.Height }
-    if ($d -gt $Rect.Width) { $d = $Rect.Width }
-    if ($d -lt 1) {
-        $path.AddRectangle($Rect)
-        return $path
-    }
-    [single]$x = $Rect.X
-    [single]$y = $Rect.Y
-    [single]$right = $Rect.Right - $d
-    [single]$bottom = $Rect.Bottom - $d
-    $path.AddArc($x, $y, $d, $d, [single]180, [single]90)
-    $path.AddArc($right, $y, $d, $d, [single]270, [single]90)
-    $path.AddArc($right, $bottom, $d, $d, [single]0, [single]90)
-    $path.AddArc($x, $bottom, $d, $d, [single]90, [single]90)
-    $path.CloseFigure()
-    return $path
-}
-
 function Enable-DiagDoubleBuffer {
     param($Control)
     try {
@@ -2077,324 +2048,109 @@ function Enable-DiagDoubleBuffer {
     catch { }
 }
 
-# Colours are kept as palette keys in the control Tag (Back, Fore, Hover, Pressed), so a theme change only re-reads them.
-function Set-DiagColorOne {
-    param($Control)
-    $tag = $Control.Tag
-    if ($tag -isnot [hashtable]) { return }
-    if ($tag.ContainsKey('Back')) { $Control.BackColor = $script:Palette[$tag['Back']] }
-    if ($tag.ContainsKey('Fore')) { $Control.ForeColor = $script:Palette[$tag['Fore']] }
-    if ($tag.ContainsKey('Hover')) { $Control.FlatAppearance.MouseOverBackColor = $script:Palette[$tag['Hover']] }
-    if ($tag.ContainsKey('Pressed')) { $Control.FlatAppearance.MouseDownBackColor = $script:Palette[$tag['Pressed']] }
-}
-
-function Set-DiagControlColors {
-    param($Control)
-    foreach ($child in $Control.Controls) {
-        Set-DiagColorOne -Control $child
-        if ($child.Controls.Count -gt 0) { Set-DiagControlColors -Control $child }
-        if ($child.Tag -is [hashtable] -and $child.Tag.ContainsKey('Kind')) { $child.Invalidate() }
-    }
-}
-
-function Set-DiagStyle {
-    param($Control, [string]$Back, [string]$Fore, [string]$Fill, [string]$Bar)
-    foreach ($name in 'Back', 'Fore', 'Fill', 'Bar') {
-        if ($PSBoundParameters.ContainsKey($name)) { $Control.Tag[$name] = $PSBoundParameters[$name] }
-    }
-    Set-DiagColorOne -Control $Control
-    $Control.Invalidate()
-}
-
-# One shared Paint handler per kind. Each reads only $this.Tag and $script:Palette.
-$script:PaintCard = {
-    param($ctl, $pe)
-    $fill = $null; $pen = $null; $barBrush = $null; $path = $null
-    try {
-        $tag = $ctl.Tag
-        $g = $pe.Graphics
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $rect = New-Object System.Drawing.RectangleF(0.5, 0.5, ($ctl.Width - 1), ($ctl.Height - 1))
-        $path = New-DiagRoundPath -Rect $rect -Radius $tag['Radius']
-        $fill = New-Object System.Drawing.SolidBrush($script:Palette[$tag['Fill']])
-        $pen = New-Object System.Drawing.Pen($script:Palette[$tag['Border']], 1)
-        $g.FillPath($fill, $path)
-        if ($tag['Bar']) {
-            $barBrush = New-Object System.Drawing.SolidBrush($script:Palette[$tag['Bar']])
-            $saved = $g.Save()
-            $g.SetClip($path)
-            $g.FillRectangle($barBrush, 0, 0, 3, $ctl.Height)
-            $g.Restore($saved)
-        }
-        $g.DrawPath($pen, $path)
-    }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
-    finally {
-        foreach ($item in $fill, $pen, $barBrush, $path) { if ($item) { $item.Dispose() } }
-    }
-}
-
-$script:PaintPill = {
-    param($ctl, $pe)
-    $fill = $null; $path = $null
-    try {
-        $tag = $ctl.Tag
-        $g = $pe.Graphics
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $rect = New-Object System.Drawing.RectangleF(0.5, 0.5, ($ctl.Width - 1), ($ctl.Height - 1))
-        $path = New-DiagRoundPath -Rect $rect -Radius ($rect.Height / 2)
-        $fill = New-Object System.Drawing.SolidBrush($script:Palette[$tag['Fill']])
-        $g.FillPath($fill, $path)
-        $flags = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine, NoPadding, NoPrefix, EndEllipsis'
-        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$tag['Text'], $script:DiagFonts[$tag['Font']], $ctl.ClientRectangle, $script:Palette[$tag['Fore']], $flags)
-    }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
-    finally {
-        foreach ($item in $fill, $path) { if ($item) { $item.Dispose() } }
-    }
-}
-
-$script:PaintTabs = {
-    param($ctl, $pe)
-    $pen = $null; $accent = $null
-    try {
-        $tag = $ctl.Tag
-        $g = $pe.Graphics
-        $height = $ctl.Height
-        $pen = New-Object System.Drawing.Pen($script:Palette['Divider'], 1)
-        $accent = New-Object System.Drawing.SolidBrush($script:Palette['Accent'])
-        $g.DrawLine($pen, 0, ($height - 1), $ctl.Width, ($height - 1))
-        $flags = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine, NoPadding, NoPrefix'
-        $items = @($tag['Items'])
-        for ($i = 0; $i -lt $items.Count; $i++) {
-            $item = $items[$i]
-            $fontKey = 'Ui'
-            $colorKey = 'Text2'
-            if ($i -eq $tag['Selected']) {
-                $fontKey = 'UiSemi'
-                $colorKey = 'Text'
-            }
-            elseif ($i -eq $tag['Hot']) { $colorKey = 'Text' }
-            $rect = New-Object System.Drawing.Rectangle($item['X'], 0, $item['W'], ($height - 3))
-            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$item['Text'], $script:DiagFonts[$fontKey], $rect, $script:Palette[$colorKey], $flags)
-            if ($i -eq $tag['Selected']) { $g.FillRectangle($accent, $item['X'], ($height - 3), $item['W'], 3) }
-        }
-    }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
-    finally {
-        foreach ($item in $pen, $accent) { if ($item) { $item.Dispose() } }
-    }
-}
-
-$script:PaintChecks = {
-    param($ctl, $pe)
-    $fill = $null; $zebra = $null; $head = $null; $pen = $null; $path = $null
-    try {
-        $tag = $ctl.Tag
-        $g = $pe.Graphics
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $headerHeight = 28
-        $rowHeight = 32
-        $width = $ctl.Width
-        $rect = New-Object System.Drawing.RectangleF(0.5, 0.5, ($width - 1), ($ctl.Height - 1))
-        $path = New-DiagRoundPath -Rect $rect -Radius 6
-        $fill = New-Object System.Drawing.SolidBrush($script:Palette['Card'])
-        $zebra = New-Object System.Drawing.SolidBrush($script:Palette['Zebra'])
-        $head = New-Object System.Drawing.SolidBrush($script:Palette['Header'])
-        $pen = New-Object System.Drawing.Pen($script:Palette['Divider'], 1)
-        $g.FillPath($fill, $path)
-        $rows = @($tag['Rows'])
-        $saved = $g.Save()
-        $g.SetClip($path)
-        $g.FillRectangle($head, 0, 0, $width, $headerHeight)
-        for ($i = 0; $i -lt $rows.Count; $i++) {
-            if (($i % 2) -eq 1) { $g.FillRectangle($zebra, 0, ($headerHeight + $i * $rowHeight), $width, $rowHeight) }
-        }
-        $g.Restore($saved)
-        $g.DrawPath($pen, $path)
-        $left = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPadding, NoPrefix, EndEllipsis'
-        $right = [System.Windows.Forms.TextFormatFlags]'Right, VerticalCenter, SingleLine, NoPadding, NoPrefix'
-        $center = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine, NoPadding, NoPrefix'
-        $headRect = New-Object System.Drawing.Rectangle(16, 0, ($width - 32), $headerHeight)
-        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$tag['Header'], $script:DiagFonts['SmallSemi'], $headRect, $script:Palette['Text3'], $right)
-        for ($i = 0; $i -lt $rows.Count; $i++) {
-            $row = $rows[$i]
-            $top = $headerHeight + $i * $rowHeight
-            $glyphRect = New-Object System.Drawing.Rectangle(12, $top, 26, $rowHeight)
-            $nameRect = New-Object System.Drawing.Rectangle(46, $top, ($width - 46 - 80), $rowHeight)
-            $countRect = New-Object System.Drawing.Rectangle(($width - 80), $top, 64, $rowHeight)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$row['Glyph'], $script:DiagFonts['Ui'], $glyphRect, $script:Palette[$row['Key']], $center)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$row['Name'], $script:DiagFonts['Ui'], $nameRect, $script:Palette['Text'], $left)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$row['N'], $script:DiagFonts['UiSemi'], $countRect, $script:Palette['Text2'], $right)
-        }
-    }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
-    finally {
-        foreach ($item in $fill, $zebra, $head, $pen, $path) { if ($item) { $item.Dispose() } }
-    }
-}
-
-# Flat buttons draw their text in Text3 while disabled, over what the button itself painted.
+# A disabled flat button draws its text in a colour that is hard to read on the dark themes, so it is repainted.
 $script:PaintFlatButton = {
     param($ctl, $pe)
-    $brush = $null
+    $brush = $null; $pen = $null
     try {
         if (-not $ctl.Enabled) {
-            $brush = New-Object System.Drawing.SolidBrush($ctl.BackColor)
-            $pe.Graphics.FillRectangle($brush, $ctl.ClientRectangle)
+            $g = $pe.Graphics
+            $brush = New-Object System.Drawing.SolidBrush($script:Palette['Card'])
+            $pen = New-Object System.Drawing.Pen($script:Palette['Divider'], 1)
+            $g.FillRectangle($brush, $ctl.ClientRectangle)
+            $g.DrawRectangle($pen, 0, 0, ($ctl.Width - 1), ($ctl.Height - 1))
             $flags = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine, NoPrefix, EndEllipsis'
-            [System.Windows.Forms.TextRenderer]::DrawText($pe.Graphics, $ctl.Text, $ctl.Font, $ctl.ClientRectangle, $script:Palette['Text3'], $flags)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $ctl.Text, $ctl.Font, $ctl.ClientRectangle, $script:Palette['Text3'], $flags)
         }
     }
     catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
     finally {
-        if ($brush) { $brush.Dispose() }
+        foreach ($item in $brush, $pen) { if ($item) { $item.Dispose() } }
     }
 }
 
-# Owner-drawn cell of the findings list: row colour, severity pill, area and message.
-$script:DrawFindingCell = {
-    param($ctl, $de)
-    $back = $null; $pillBrush = $null; $path = $null
-    try {
-        $g = $de.Graphics
-        $column = $de.ColumnIndex
-        $left = 0
-        for ($i = 0; $i -lt $column; $i++) { $left += $ctl.Columns[$i].Width }
-        $cell = New-Object System.Drawing.Rectangle($left, $de.Bounds.Y, $ctl.Columns[$column].Width, $de.Bounds.Height)
-        $backKey = 'Card'
-        if (($de.ItemIndex % 2) -eq 1) { $backKey = 'Zebra' }
-        if ($de.Item.Selected) { $backKey = 'AccentSoft' }
-        $back = New-Object System.Drawing.SolidBrush($script:Palette[$backKey])
-        $g.FillRectangle($back, $cell)
-        $severity = [string]$de.Item.Tag['Severity']
-        if ($column -eq 0) {
-            $fillKey = ''
-            $foreKey = 'Text3'
-            if ($severity -eq 'Error') {
-                $fillKey = 'ErrBg'
-                $foreKey = 'ErrFg'
-            }
-            elseif ($severity -eq 'Warning') {
-                $fillKey = 'WarnBg'
-                $foreKey = 'WarnFg'
-            }
-            $textWidth = (Measure-DiagText -Text $de.SubItem.Text -FontKey 'SmallSemi').Width
-            $pillWidth = [math]::Min(($textWidth + 18), ($cell.Width - 12))
-            $pillTop = $cell.Y + [int](($cell.Height - 20) / 2)
-            $pill = New-Object System.Drawing.Rectangle(($cell.X + 8), $pillTop, $pillWidth, 20)
-            if ($fillKey) {
-                $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-                $pillRect = New-Object System.Drawing.RectangleF($pill.X, $pill.Y, $pill.Width, $pill.Height)
-                $path = New-DiagRoundPath -Rect $pillRect -Radius 10
-                $pillBrush = New-Object System.Drawing.SolidBrush($script:Palette[$fillKey])
-                $g.FillPath($pillBrush, $path)
-            }
-            $flags = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine, NoPadding, NoPrefix, EndEllipsis'
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $de.SubItem.Text, $script:DiagFonts['SmallSemi'], $pill, $script:Palette[$foreKey], $flags)
-        }
-        else {
-            $colorKey = 'Text'
-            if ($column -eq 1) { $colorKey = 'Text2' }
-            $textRect = New-Object System.Drawing.Rectangle(($cell.X + 8), $cell.Y, ($cell.Width - 14), $cell.Height)
-            $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPadding, NoPrefix, EndEllipsis'
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $de.SubItem.Text, $script:DiagFonts['Ui'], $textRect, $script:Palette[$colorKey], $flags)
-        }
-    }
-    catch { if (-not $script:PaintError) { $script:PaintError = [string]$_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber } }
-    finally {
-        foreach ($item in $back, $pillBrush, $path) { if ($item) { $item.Dispose() } }
-    }
+# A drawing error would otherwise only show as a button without text, so the first one is written to the log.
+function Show-DiagPaintError {
+    param($Ui)
+    if (-not $script:PaintError -or $script:PaintErrorShown -or $Ui.Form.IsDisposed) { return }
+    $script:PaintErrorShown = $true
+    Add-DiagLog $Ui ('Drawing error: ' + $script:PaintError) -NoDoEvents
+    $Ui.Status.Text = 'Drawing error, see the log'
+}
+
+function New-DiagPanel {
+    param($Parent, [string]$Back = 'Bg', [int]$X, [int]$Y, [int]$W, [int]$H)
+    $panel = New-Object System.Windows.Forms.Panel
+    $panel.BackColor = $script:Palette[$Back]
+    $panel.SetBounds($X, $Y, $W, $H)
+    [void]$Parent.Controls.Add($panel)
+    return $panel
 }
 
 function New-DiagLabel {
-    param($Parent, [string]$Font = 'Ui', [string]$Back = 'Bg', [string]$Fore = 'Text', [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Align = 'MiddleLeft')
+    param($Parent, [string]$Font = 'Ui', [string]$Back = 'Bg', [string]$Fore = 'Text', [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Align = 'MiddleLeft', [string]$Text = '')
     $label = New-Object System.Windows.Forms.Label
     $label.AutoSize = $false
     $label.UseMnemonic = $false
     $label.AutoEllipsis = $true
     $label.Font = $script:DiagFonts[$Font]
     $label.TextAlign = $Align
+    $label.BackColor = $script:Palette[$Back]
+    $label.ForeColor = $script:Palette[$Fore]
+    $label.Text = $Text
     $label.SetBounds($X, $Y, $W, $H)
-    $label.Tag = @{ Back = $Back; Fore = $Fore }
     [void]$Parent.Controls.Add($label)
-    Set-DiagColorOne -Control $label
     return $label
 }
 
+# A read-only multi-line text box with a one pixel border in a palette colour.
 function New-DiagTextBox {
-    param($Parent, [string]$Font = 'Ui', [string]$Back = 'Card', [string]$Fore = 'Text2', [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Scroll = 'None')
+    param($Parent, [string]$Font = 'Ui', [string]$Back = 'Card', [string]$Fore = 'Text2', [string]$Border = 'Divider', [int]$X, [int]$Y, [int]$W, [int]$H)
+    $frame = New-DiagPanel -Parent $Parent -Back $Border -X $X -Y $Y -W $W -H $H
+    $frame.Padding = New-Object System.Windows.Forms.Padding(1)
+    $inner = New-DiagPanel -Parent $frame -Back $Back
+    $inner.Dock = 'Fill'
+    $inner.Padding = New-Object System.Windows.Forms.Padding(6, 4, 4, 4)
     $box = New-Object System.Windows.Forms.TextBox
     $box.Multiline = $true
     $box.ReadOnly = $true
-    $box.BorderStyle = [System.Windows.Forms.BorderStyle]::None
-    $box.ScrollBars = $Scroll
+    $box.BorderStyle = 'None'
+    $box.ScrollBars = 'Vertical'
     $box.Font = $script:DiagFonts[$Font]
-    $box.SetBounds($X, $Y, $W, $H)
-    $box.Tag = @{ Back = $Back; Fore = $Fore }
-    [void]$Parent.Controls.Add($box)
-    Set-DiagColorOne -Control $box
+    $box.BackColor = $script:Palette[$Back]
+    $box.ForeColor = $script:Palette[$Fore]
+    $box.Dock = 'Fill'
+    [void]$inner.Controls.Add($box)
     return $box
 }
 
-function New-DiagCard {
-    param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Fill = 'Card', [string]$Border = 'Divider', [string]$Back = 'Bg', [string]$Bar = '')
-    $card = New-Object System.Windows.Forms.Panel
-    $card.SetBounds($X, $Y, $W, $H)
-    $card.Tag = @{ Kind = 'Card'; Back = $Back; Fill = $Fill; Border = $Border; Bar = $Bar; Radius = 6 }
-    Enable-DiagDoubleBuffer -Control $card
-    $card.Add_Paint($script:PaintCard)
-    [void]$Parent.Controls.Add($card)
-    Set-DiagColorOne -Control $card
-    return $card
-}
-
-function New-DiagPill {
-    param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Font = 'SmallSemi', [string]$Back = 'Card')
-    $pill = New-Object System.Windows.Forms.Panel
-    $pill.SetBounds($X, $Y, $W, $H)
-    $pill.Tag = @{ Kind = 'Pill'; Back = $Back; Fill = 'CardAlt'; Fore = 'Text3'; Text = ''; Font = $Font }
-    Enable-DiagDoubleBuffer -Control $pill
-    $pill.Add_Paint($script:PaintPill)
-    [void]$Parent.Controls.Add($pill)
-    Set-DiagColorOne -Control $pill
-    return $pill
-}
-
-function Set-DiagPill {
-    param($Pill, [string]$Text, [string]$Fill, [string]$Fore, [switch]$AutoWidth)
-    $Pill.Tag['Text'] = $Text
-    $Pill.Tag['Fill'] = $Fill
-    $Pill.Tag['Fore'] = $Fore
-    if ($AutoWidth) { $Pill.Width = (Measure-DiagText -Text $Text -FontKey $Pill.Tag['Font']).Width + 20 }
-    Set-DiagColorOne -Control $Pill
-    $Pill.Invalidate()
-}
-
 function New-DiagButton {
-    param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Back = 'Bg')
+    param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [switch]$Primary)
     $button = New-Object System.Windows.Forms.Button
     $button.SetBounds($X, $Y, $W, $H)
     $button.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-    $button.FlatAppearance.BorderSize = 0
     $button.UseVisualStyleBackColor = $false
     $button.UseMnemonic = $false
     $button.Cursor = [System.Windows.Forms.Cursors]::Hand
     $button.Font = $script:DiagFonts['Ui']
-    $button.Tag = @{ Kind = 'Flat'; Back = $Back; Fore = 'Text'; Hover = 'Hover'; Pressed = 'Pressed' }
+    $button.FlatAppearance.BorderSize = 1
+    if ($Primary) {
+        $button.BackColor = $script:Palette['Accent']
+        $button.ForeColor = $script:Palette['OnAccent']
+        $button.FlatAppearance.BorderColor = $script:Palette['Accent']
+        $button.FlatAppearance.MouseOverBackColor = $script:Palette['AccentHover']
+        $button.FlatAppearance.MouseDownBackColor = $script:Palette['AccentHover']
+    }
+    else {
+        $button.BackColor = $script:Palette['Card']
+        $button.ForeColor = $script:Palette['Text']
+        $button.FlatAppearance.BorderColor = $script:Palette['Divider']
+        $button.FlatAppearance.MouseOverBackColor = $script:Palette['Hover']
+        $button.FlatAppearance.MouseDownBackColor = $script:Palette['Pressed']
+    }
     $button.Add_Paint($script:PaintFlatButton)
     [void]$Parent.Controls.Add($button)
-    Set-DiagColorOne -Control $button
     return $button
-}
-
-function Get-DiagTabIndex {
-    param($Tag, [int]$X)
-    $items = @($Tag['Items'])
-    for ($i = 0; $i -lt $items.Count; $i++) {
-        if ($X -ge $items[$i]['X'] -and $X -lt ($items[$i]['X'] + $items[$i]['W'])) { return $i }
-    }
-    return -1
 }
 
 function Show-ReportWindow {
@@ -2482,6 +2238,18 @@ function Show-ReportWindow {
     [void]$form.ShowDialog()
 }
 
+function Get-StepStyle {
+    param([string]$State)
+    switch ($State) {
+        'active' { return @{ Glyph = [string][char]0x25B6; Key = 'Accent' } }
+        'done' { return @{ Glyph = [string][char]0x2713; Key = 'OkFg' } }
+        'warning' { return @{ Glyph = [string][char]0x2713; Key = 'WarnFg' } }
+        'error' { return @{ Glyph = [string][char]0x2715; Key = 'ErrFg' } }
+        'failed' { return @{ Glyph = [string][char]0x2715; Key = 'ErrFg' } }
+        default { return @{ Glyph = [string][char]0x25CB; Key = 'Text3' } }
+    }
+}
+
 function Get-VerdictKey {
     param($Verdict)
     if ($Verdict.Neutral) { return 'Text3' }
@@ -2492,30 +2260,11 @@ function Get-VerdictKey {
     }
 }
 
-function Get-VerdictPill {
-    param($Verdict, [string]$Language = $script:Lang)
-    if ($Verdict.Neutral) { return @{ Text = (Get-UiText 'SevInfo' $Language); Fill = 'CardAlt'; Fore = 'Text3' } }
-    switch ($Verdict.Level) {
-        'Red' { return @{ Text = (Get-UiText 'SevError' $Language); Fill = 'ErrBg'; Fore = 'ErrFg' } }
-        'Yellow' { return @{ Text = (Get-UiText 'SevWarning' $Language); Fill = 'WarnBg'; Fore = 'WarnFg' } }
-        default { return @{ Text = (Get-UiText 'StatusOk' $Language); Fill = 'CardAlt'; Fore = 'OkFg' } }
-    }
-}
-
-function Get-PhaseStyle {
+function Get-PhaseKey {
     param([string]$Status)
     switch ($Status) {
-        'Ok' { return @{ Fill = 'CardAlt'; Fore = 'OkFg' } }
-        'Failed' { return @{ Fill = 'ErrBg'; Fore = 'ErrFg' } }
-        default { return @{ Fill = 'CardAlt'; Fore = 'Text3' } }
-    }
-}
-
-function Get-SeverityKey {
-    param([string]$Severity)
-    switch ($Severity) {
-        'Error' { return 'ErrFg' }
-        'Warning' { return 'WarnFg' }
+        'Ok' { return 'OkFg' }
+        'Failed' { return 'ErrFg' }
         default { return 'Text3' }
     }
 }
@@ -2538,9 +2287,9 @@ function New-DiagWindow {
     Set-DiagPalette -Name $Theme
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = $Title
+    $form.Text = '{0} {1} - {2} - {3}' -f $Title, $Version, $Author, $Computer
     $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
-    $form.ClientSize = New-Object System.Drawing.Size(900, 640)
+    $form.ClientSize = New-Object System.Drawing.Size(780, $script:DiagHeightSimple)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -2548,247 +2297,107 @@ function New-DiagWindow {
     $form.Font = $script:DiagFonts['Ui']
     $form.BackColor = $script:Palette['Bg']
 
-    # Header: title, subtitle and flat buttons on the right
-    $titleLabel = New-DiagLabel -Parent $form -Font 'Title' -Fore 'Text' -X 20 -Y 8 -W 170 -H 30
-    $titleLabel.Text = $Title
-    $subLabel = New-DiagLabel -Parent $form -Font 'Small' -Fore 'Text3' -X 20 -Y 40 -W 860 -H 18
+    # Header band with a 2 px accent line under it
+    $header = New-DiagPanel -Parent $form -Back 'Card' -X 0 -Y 0 -W 780 -H 64
+    [void](New-DiagLabel -Parent $header -Font 'Title' -Back 'Card' -Fore 'Text' -X 16 -Y 2 -W 400 -H 36 -Text $Title)
+    $subLabel = New-DiagLabel -Parent $header -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 18 -Y 38 -W 400 -H 22
+    [void](New-DiagLabel -Parent $header -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 560 -Y 8 -W 204 -H 22 -Align 'MiddleRight' -Text ('{0} {1}' -f (Get-UiText 'Version'), $Version))
+    [void](New-DiagLabel -Parent $header -Font 'UiSemi' -Back 'Card' -Fore 'Text' -X 424 -Y 32 -W 340 -H 24 -Align 'MiddleRight' -Text ('{0} {1}' -f (Get-UiText 'By'), $Author))
+    [void](New-DiagPanel -Parent $form -Back 'Accent' -X 0 -Y 64 -W 780 -H 2)
 
-    $buttons = @{}
-    foreach ($key in 'Copy', 'Usb', 'Send', 'Collect', 'Language', 'Theme') {
-        $buttons[$key] = New-DiagButton -Parent $form -X 600 -Y 6 -W 90 -H 32 -Back 'Bg'
-    }
-    foreach ($key in 'Copy', 'Usb', 'Send', 'Collect') { $buttons[$key].Enabled = $false }
-    $buttons['Send'].Visible = $false
-    $buttons['Language'].Visible = $false
-
-    # Stat cards
-    $statKeys = @('Errors', 'Warnings', 'Info', 'Checks')
-    $statCards = @{}
-    $x = 16
-    foreach ($key in $statKeys) {
-        $card = New-DiagCard -Parent $form -X $x -Y 66 -W 209 -H 58
-        $number = New-DiagLabel -Parent $card -Font 'Number' -Back 'Card' -Fore 'Text' -X 14 -Y 5 -W 180 -H 28
-        $caption = New-DiagLabel -Parent $card -Font 'Small' -Back 'Card' -Fore 'Text3' -X 14 -Y 34 -W 180 -H 18
-        $statCards[$key] = @{ Card = $card; Number = $number; Caption = $caption }
-        $x += 219
+    # Left column: one row per check
+    $stepGlyphs = @()
+    $stepNames = @()
+    $y = 78
+    foreach ($key in $StepKeys) {
+        $stepGlyphs += New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 16 -Y $y -W 22 -H 22 -Align 'MiddleCenter'
+        $stepNames += New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 40 -Y $y -W 211 -H 22 -Text (Get-UiText $key)
+        $y += 22
     }
 
-    # Tab row
-    $strip = New-Object System.Windows.Forms.Panel
-    $strip.SetBounds(0, 130, 900, 36)
-    $strip.Tag = @{ Kind = 'Tabs'; Back = 'Bg'; Items = @(); Selected = 0; Hot = -1 }
-    Enable-DiagDoubleBuffer -Control $strip
-    $strip.Add_Paint($script:PaintTabs)
-    $strip.Add_MouseMove({
-            param($ctl, $me)
-            $hot = Get-DiagTabIndex -Tag $ctl.Tag -X $me.X
-            if ($hot -ne $ctl.Tag['Hot']) {
-                $ctl.Tag['Hot'] = $hot
-                $ctl.Invalidate()
-            }
-            if ($hot -ge 0) { $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand }
-            else { $ctl.Cursor = [System.Windows.Forms.Cursors]::Default }
-        })
-    $strip.Add_MouseLeave({
-            if ($this.Tag['Hot'] -ne -1) {
-                $this.Tag['Hot'] = -1
-                $this.Invalidate()
-            }
-        })
-    $strip.Add_MouseDown({
-            param($ctl, $me)
-            $index = Get-DiagTabIndex -Tag $ctl.Tag -X $me.X
-            $state = $ctl.FindForm().Tag
-            if ($index -ge 0 -and $state) { Set-DiagTab -Ui $state -Index $index }
-        })
-    [void]$form.Controls.Add($strip)
+    # Right column: verdict card, phases, steps to take
+    $verdictCard = New-DiagPanel -Parent $form -Back 'Card' -X 264 -Y 78 -W 500 -H 92
+    $verdictBar = New-DiagPanel -Parent $verdictCard -Back 'Text3' -X 0 -Y 0 -W 6 -H 92
+    $verdictHeadline = New-DiagLabel -Parent $verdictCard -Font 'Headline' -Back 'Card' -Fore 'Text' -X 20 -Y 8 -W 470 -H 26
+    $verdictText = New-DiagLabel -Parent $verdictCard -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 20 -Y 36 -W 470 -H 52 -Align 'TopLeft'
 
-    # Pages, one per tab, 868 x 436 at (16, 172)
-    $pages = @()
-    foreach ($name in 'Overview', 'Findings', 'Checks', 'Log') {
-        $page = New-Object System.Windows.Forms.Panel
-        $page.SetBounds(16, 172, 868, 436)
-        $page.Tag = @{ Back = 'Bg' }
-        $page.Visible = ($name -eq 'Overview')
-        [void]$form.Controls.Add($page)
-        $pages += $page
-    }
-    $overview = $pages[0]
-    $overview.AutoScroll = $true
-
-    # Overview: verdict card
-    $verdictCard = New-DiagCard -Parent $overview -X 0 -Y 0 -W 846 -H 100 -Bar 'Text3'
-    $verdictHeadline = New-DiagLabel -Parent $verdictCard -Font 'Headline' -Back 'Card' -Fore 'Text' -X 18 -Y 10 -W 600 -H 26
-    $verdictPill = New-DiagPill -Parent $verdictCard -X 400 -Y 13 -W 80 -H 20 -Font 'SmallSemi' -Back 'Card'
-    $verdictText = New-DiagLabel -Parent $verdictCard -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 18 -Y 40 -W 810 -H 54 -Align 'TopLeft'
-    $progressTrack = New-Object System.Windows.Forms.Panel
-    $progressTrack.SetBounds(18, 50, 810, 4)
-    $progressTrack.Tag = @{ Back = 'Divider' }
-    $progressFill = New-Object System.Windows.Forms.Panel
-    $progressFill.SetBounds(0, 0, 0, 4)
-    $progressFill.Tag = @{ Back = 'Accent' }
-    [void]$progressTrack.Controls.Add($progressFill)
-    [void]$verdictCard.Controls.Add($progressTrack)
-    $progressTrack.BringToFront()
-
-    # Overview: phase chips
     $phaseKeys = @('Profile', 'Join', 'Enrollment', 'DeviceSetup', 'UserSetup')
-    $phasePills = @()
-    $x = 0
+    $phaseLabels = @()
+    $x = 264
     foreach ($key in $phaseKeys) {
-        $phasePills += New-DiagPill -Parent $overview -X $x -Y 108 -W 162 -H 28 -Font 'Ui' -Back 'Bg'
-        $x += 170
+        $phaseLabels += New-DiagLabel -Parent $form -Font 'Small' -Fore 'Text3' -X $x -Y 178 -W 100 -H 22
+        $x += 100
     }
 
-    # Overview: do this now
-    $doNowCard = New-DiagCard -Parent $overview -X 0 -Y 144 -W 846 -H 120 -Bar 'Accent'
-    $doNowHeading = New-DiagLabel -Parent $doNowCard -Font 'UiSemi' -Back 'Card' -Fore 'Text' -X 18 -Y 8 -W 800 -H 20
-    $doNowText = New-DiagTextBox -Parent $doNowCard -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 18 -Y 32 -W 810 -H 80
-    $doNowCard.Visible = $false
+    $stepsHeading = New-DiagLabel -Parent $form -Font 'UiSemi' -Fore 'Text' -X 264 -Y 206 -W 500 -H 20
+    $stepsBox = New-DiagTextBox -Parent $form -X 264 -Y 228 -W 500 -H 114
 
-    # Overview: needs a look
-    $needsHeading = New-DiagLabel -Parent $overview -Font 'UiSemi' -Back 'Bg' -Fore 'Text' -X 0 -Y 270 -W 846 -H 22
-    $needsHeading.Visible = $false
-    $needsRows = @()
-    for ($i = 0; $i -lt 4; $i++) {
-        $rowCard = New-DiagCard -Parent $overview -X 0 -Y 300 -W 846 -H 46 -Bar 'ErrFg'
-        $rowMessage = New-DiagLabel -Parent $rowCard -Font 'Ui' -Back 'Card' -Fore 'Text' -X 18 -Y 5 -W 710 -H 20
-        $rowArea = New-DiagLabel -Parent $rowCard -Font 'Small' -Back 'Card' -Fore 'Text3' -X 18 -Y 26 -W 710 -H 16
-        $rowOpen = New-DiagButton -Parent $rowCard -X 752 -Y 7 -W 82 -H 32 -Back 'Card'
-        $rowOpen.Tag['Finding'] = -1
-        $rowOpen.Add_Click({
-                $state = $this.FindForm().Tag
-                if ($state) { Open-DiagFinding -Ui $state -Index ([int]$this.Tag['Finding']) }
-            })
-        $rowCard.Visible = $false
-        $needsRows += @{ Card = $rowCard; Message = $rowMessage; Area = $rowArea; Open = $rowOpen }
+    # Progress bar and status line
+    $progressTrack = New-DiagPanel -Parent $form -Back 'CardAlt' -X 16 -Y 352 -W 748 -H 8
+    $progressFill = New-DiagPanel -Parent $progressTrack -Back 'Accent' -X 0 -Y 0 -W 0 -H 8
+    $status = New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 16 -Y 364 -W 748 -H 22
+
+    # Buttons, placed by Set-DiagButtonLayout
+    $buttons = @{}
+    foreach ($key in 'Copy', 'Toggle', 'Collect', 'Usb', 'Send', 'Close') {
+        $buttons[$key] = New-DiagButton -Parent $form -X 16 -Y 394 -W 100 -H 32 -Primary:($key -eq 'Copy')
     }
+    foreach ($key in 'Copy', 'Collect', 'Usb', 'Send') { $buttons[$key].Enabled = $false }
+    $buttons['Send'].Visible = $false
+    foreach ($key in 'Collect', 'Usb', 'Send') { $buttons[$key].Tag = @{ Action = $key } }
+    $buttons['Copy'].Text = Get-UiText 'BtnCopy'
+    $buttons['Toggle'].Text = Get-UiText 'BtnShowDetails'
+    $buttons['Collect'].Text = Get-UiText 'BtnCollect'
+    $buttons['Usb'].Text = Get-UiText 'BtnUsb'
+    $buttons['Send'].Text = Get-UiText 'BtnSend'
+    $buttons['Close'].Text = Get-UiText 'BtnClose'
 
-    # Findings tab: list and detail card
-    $listCard = New-DiagCard -Parent $pages[1] -X 0 -Y 0 -W 868 -H 238
-    $rowImages = New-Object System.Windows.Forms.ImageList
-    $rowImages.ImageSize = New-Object System.Drawing.Size(1, 26)
+    # Details area below the buttons, shown when the form grows
+    $details = New-DiagPanel -Parent $form -Back 'Bg' -X 0 -Y $script:DiagHeightSimple -W 780 -H 282
+    $details.Visible = $false
+    $strip = New-DiagPanel -Parent $details -Back 'Header' -X 16 -Y 4 -W 748 -H 20
+    foreach ($entry in @(@{ Key = 'ColSeverity'; X = 8; W = 70 }, @{ Key = 'ColArea'; X = 88; W = 90 }, @{ Key = 'ColFinding'; X = 188; W = 540 })) {
+        [void](New-DiagLabel -Parent $strip -Font 'SmallSemi' -Back 'Header' -Fore 'Text3' -X $entry.X -Y 0 -W $entry.W -H 20 -Text (Get-UiText $entry.Key))
+    }
     $list = New-Object System.Windows.Forms.ListView
-    $list.SetBounds(3, 3, 862, 232)
-    $list.View = [System.Windows.Forms.View]::Details
-    $list.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::None
+    $list.SetBounds(16, 24, 748, 80)
+    $list.View = 'Details'
+    $list.HeaderStyle = 'None'
     $list.FullRowSelect = $true
     $list.HideSelection = $false
     $list.MultiSelect = $false
     $list.ShowItemToolTips = $true
-    $list.BorderStyle = [System.Windows.Forms.BorderStyle]::None
-    $list.OwnerDraw = $true
-    $list.SmallImageList = $rowImages
-    $list.Tag = @{ Kind = 'List'; Back = 'Card'; Fore = 'Text' }
-    [void]$list.Columns.Add('', 110)
-    [void]$list.Columns.Add('', 120)
-    [void]$list.Columns.Add('', 600)
+    $list.Font = $script:DiagFonts['Ui']
+    $list.BackColor = $script:Palette['Card']
+    $list.ForeColor = $script:Palette['Text2']
+    [void]$list.Columns.Add('', 80)
+    [void]$list.Columns.Add('', 100)
+    [void]$list.Columns.Add('', 540)
     Enable-DiagDoubleBuffer -Control $list
-    $list.Add_DrawSubItem($script:DrawFindingCell)
     $list.Add_SelectedIndexChanged({
             $state = $this.FindForm().Tag
-            if ($state) { Update-DiagDetail -Ui $state }
+            if ($state -and $this.SelectedItems.Count -gt 0) { $state.Detail.Text = [string]$this.SelectedItems[0].Tag }
         })
-    [void]$listCard.Controls.Add($list)
-    Set-DiagColorOne -Control $list
+    [void]$details.Controls.Add($list)
+    $detail = New-DiagTextBox -Parent $details -X 16 -Y 112 -W 748 -H 64
+    $log = New-DiagTextBox -Parent $details -Font 'Mono' -Back 'Field' -Fore 'Text2' -Border 'FieldStroke' -X 16 -Y 184 -W 748 -H 52
+    $buttons['OpenReport'] = New-DiagButton -Parent $details -X 16 -Y 244 -W 150 -H 30
+    $buttons['AllDetails'] = New-DiagButton -Parent $details -X 174 -Y 244 -W 150 -H 30
+    $buttons['OpenReport'].Text = Get-UiText 'BtnOpenReport'
+    $buttons['AllDetails'].Text = Get-UiText 'BtnAllDetails'
+    $buttons['OpenReport'].Enabled = $false
+    $buttons['AllDetails'].Enabled = $false
 
-    $detailCard = New-DiagCard -Parent $pages[1] -X 0 -Y 246 -W 868 -H 186 -Bar 'Text3'
-    $detailMessage = New-DiagLabel -Parent $detailCard -Font 'UiSemi' -Back 'Card' -Fore 'Text' -X 18 -Y 10 -W 834 -H 40 -Align 'TopLeft'
-    $detailSteps = New-DiagTextBox -Parent $detailCard -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 18 -Y 54 -W 834 -H 124 -Scroll 'Vertical'
-
-    # Checks tab: one painted list of the checks
-    $checks = New-Object System.Windows.Forms.Panel
-    $checkCount = @($StepKeys).Count
-    $checks.SetBounds(0, 0, 868, (28 + $checkCount * 32 + 2))
-    $checkRows = @()
-    foreach ($stepKey in $StepKeys) {
-        $checkRows += @{ Glyph = [string][char]0x25CB; Key = 'Text3'; Name = ''; N = '' }
-    }
-    $checks.Tag = @{ Kind = 'Checks'; Back = 'Bg'; Rows = $checkRows; Header = '' }
-    Enable-DiagDoubleBuffer -Control $checks
-    $checks.Add_Paint($script:PaintChecks)
-    [void]$pages[2].Controls.Add($checks)
-
-    # Log tab: log box and the report buttons
-    $logCard = New-DiagCard -Parent $pages[3] -X 0 -Y 0 -W 868 -H 384 -Fill 'Field' -Border 'FieldStroke'
-    $log = New-DiagTextBox -Parent $logCard -Font 'Mono' -Back 'Field' -Fore 'Text2' -X 10 -Y 8 -W 848 -H 368 -Scroll 'Vertical'
-    foreach ($entry in @(@{ Key = 'OpenReport'; X = 0 }, @{ Key = 'AllDetails'; X = 160 })) {
-        $button = New-DiagButton -Parent $pages[3] -X $entry.X -Y 394 -W 150 -H 32 -Back 'Bg'
-        $button.Enabled = $false
-        $buttons[$entry.Key] = $button
-    }
-
-    # Status line
-    $status = New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 20 -Y 614 -W 650 -H 22
-    $versionLabel = New-DiagLabel -Parent $form -Font 'Ui' -Fore 'Text3' -X 700 -Y 614 -W 180 -H 22 -Align 'MiddleRight'
-    $versionLabel.Text = '{0} {1}' -f $Title, $Version
-    $toolTip = New-Object System.Windows.Forms.ToolTip
-    $toolTip.SetToolTip($versionLabel, $Author)
-
-    # Menus
-    $languageMenu = New-Object System.Windows.Forms.ContextMenuStrip
-    for ($i = 0; $i -lt @($script:LanguageCodes).Count; $i++) {
-        $item = New-Object System.Windows.Forms.ToolStripMenuItem($script:LanguageNames[$i])
-        $item.Tag = $script:LanguageCodes[$i]
-        $item.Add_Click({
-                $state = $this.Owner.Tag
-                if ($state) {
-                    $script:Lang = [string]$this.Tag
-                    Update-DiagLanguage -Ui $state
-                }
-            })
-        [void]$languageMenu.Items.Add($item)
-    }
-    $themeMenu = New-Object System.Windows.Forms.ContextMenuStrip
-    foreach ($themeName in 'Vice', 'Light', 'Dark') {
-        $item = New-Object System.Windows.Forms.ToolStripMenuItem($themeName)
-        $item.Tag = $themeName
-        $item.Add_Click({
-                $state = $this.Owner.Tag
-                if ($state) { Set-DiagTheme -Ui $state -Name ([string]$this.Tag) }
-            })
-        [void]$themeMenu.Items.Add($item)
-    }
-
-    $form.KeyPreview = $true
-    $form.Add_KeyDown({
-            param($ctl, $ke)
-            $state = $ctl.Tag
-            if ($state -isnot [hashtable] -or $ctl.IsDisposed) { return }
-            if ($ke.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
-                $ke.Handled = $true
-                $ctl.Close()
-                return
-            }
-            if ($ke.Control -and $ke.KeyCode -eq [System.Windows.Forms.Keys]::Tab) {
-                $count = @($state.Pages).Count
-                $step = 1
-                if ($ke.Shift) { $step = $count - 1 }
-                Set-DiagTab -Ui $state -Index (([int]$state.Tabs.Tag['Selected'] + $step) % $count)
-                $ke.Handled = $true
-                $ke.SuppressKeyPress = $true
-                return
-            }
-            if ($ke.Control -and $ke.KeyCode -eq [System.Windows.Forms.Keys]::C -and $state.Done -and [int]$state.Tabs.Tag['Selected'] -eq 0) {
-                $active = $ctl.ActiveControl
-                if ($active -is [System.Windows.Forms.TextBoxBase] -and $active.SelectionLength -gt 0) { return }
-                Copy-DiagTicket -Ui $state
-                $ke.Handled = $true
-                $ke.SuppressKeyPress = $true
-            }
-        })
+    $form.CancelButton = $buttons['Close']
+    $buttons['Close'].Add_Click({ $this.FindForm().Close() })
     $buttons['Copy'].Add_Click({ Copy-DiagTicket -Ui ($this.FindForm().Tag) })
-    $buttons['Collect'].Add_Click({ Invoke-DiagCollect -Ui ($this.FindForm().Tag) -Button $this })
-    $buttons['Usb'].Add_Click({ Invoke-DiagUsb -Ui ($this.FindForm().Tag) -Button $this })
-    $buttons['Send'].Add_Click({ Invoke-DiagSend -Ui ($this.FindForm().Tag) -Button $this })
-    $buttons['Language'].Add_Click({
+    $buttons['Toggle'].Add_Click({
             $state = $this.FindForm().Tag
-            $state.LangMenu.Show($this, (New-Object System.Drawing.Point(0, $this.Height)))
+            Set-DiagDetails -Ui $state -Visible (-not $state.DetailsVisible)
         })
-    $buttons['Theme'].Add_Click({
-            $state = $this.FindForm().Tag
-            $state.ThemeMenu.Show($this, (New-Object System.Drawing.Point(0, $this.Height)))
-        })
+    foreach ($key in 'Collect', 'Usb', 'Send') {
+        $buttons[$key].Add_Click({ Start-DiagJob -Ui ($this.FindForm().Tag) -Action ([string]$this.Tag['Action']) })
+    }
     $buttons['OpenReport'].Add_Click({
             $state = $this.FindForm().Tag
             try { Start-Process $state.HtmlPath -ErrorAction Stop }
@@ -2799,339 +2408,153 @@ function New-DiagWindow {
             $state.Report['Findings'] = @(Get-FindingRows -Findings $state.Findings -Language $script:Lang)
             Show-ReportWindow -Report $state.Report -Titles $state.Titles
         })
+
+    # One timer follows both the check worker and the log job
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 100
+    $timer.Add_Tick({
+            $state = $this.Tag
+            if ($state -isnot [hashtable]) { return }
+            Update-DiagWorker -Ui $state
+            Update-DiagJob -Ui $state
+            if ($null -eq $state.Worker -and $null -eq $state.Job) { $this.Stop() }
+        })
     $form.Add_FormClosed({
             $state = $this.Tag
             if ($state -is [hashtable]) {
-                Stop-DiagWorker -Ui $state
-                foreach ($name in 'ToolTip', 'LangMenu', 'ThemeMenu', 'RowImages') {
-                    if ($state[$name]) {
-                        try { $state[$name].Dispose() } catch { }
-                    }
+                if ($state.Timer) {
+                    $state.Timer.Stop()
+                    $state.Timer.Dispose()
+                    $state.Timer = $null
                 }
+                Stop-DiagRunspace -Ui $state -Name 'Worker'
+                Stop-DiagRunspace -Ui $state -Name 'Job'
             }
         })
 
     $window = @{
-        Form = $form; Computer = $Computer; Serial = $Serial; Model = ''; OsBuild = ''; Version = $Version; Author = $Author
-        TitleLabel = $titleLabel; SubLabel = $subLabel; Buttons = $buttons; SendVisible = $false
-        LangMenu = $languageMenu; ThemeMenu = $themeMenu; ToolTip = $toolTip; RowImages = $rowImages
-        StatCards = $statCards; Tabs = $strip; Pages = $pages
-        StepKeys = $StepKeys
+        Form = $form; Computer = $Computer; Serial = $Serial
+        SubLabel = $subLabel; Buttons = $buttons; SendVisible = $false
+        StepKeys = $StepKeys; StepGlyphs = $stepGlyphs; StepNames = $stepNames
         StepStates = [string[]](@('pending') * @($StepKeys).Count); StepCounts = [int[]](@(0) * @($StepKeys).Count); ActiveIndex = -1
-        Checks = $checks
-        VerdictCard = $verdictCard; VerdictHeadline = $verdictHeadline; VerdictPill = $verdictPill; VerdictText = $verdictText
-        ProgressTrack = $progressTrack; ProgressFill = $progressFill
-        PhaseKeys = $phaseKeys; PhasePills = $phasePills
-        DoNowCard = $doNowCard; DoNowHeading = $doNowHeading; DoNowText = $doNowText
-        NeedsHeading = $needsHeading; NeedsRows = $needsRows
-        List = $list; DetailCard = $detailCard; DetailMessage = $detailMessage; DetailSteps = $detailSteps
-        Log = $log; Status = $status; VersionLabel = $versionLabel
+        VerdictBar = $verdictBar; VerdictHeadline = $verdictHeadline; VerdictText = $verdictText
+        PhaseKeys = $phaseKeys; PhaseLabels = $phaseLabels
+        StepsHeading = $stepsHeading; StepsBox = $stepsBox
+        ProgressTrack = $progressTrack; ProgressFill = $progressFill; Status = $status
+        DetailsPanel = $details; DetailsVisible = $false; List = $list; Detail = $detail; Log = $log
         Done = $false; Findings = @(); Phases = @(); Report = $null; Titles = $null
         HtmlPath = $null; JsonPath = $null; TxtPath = $null; OutputPath = $null; BaseName = $null
-        ZipPath = $null; UploadUrl = $null; UploadTarget = $null
-        ErrorCount = 0; WarningCount = 0; Counts = @{ Error = 0; Warning = 0; Info = 0 }
-        Worker = $null; Timer = $null; WorkerFinished = $false; WorkerResult = $null; WorkerError = ''; DeviceApplied = $false
+        ZipPath = $null; UploadUrl = $null; UploadTarget = $null; ErrorCount = 0; WarningCount = 0
+        Timer = $timer; Worker = $null; WorkerFinished = $false; WorkerResult = $null; WorkerError = ''; DeviceApplied = $false
+        Job = $null
     }
     $form.Tag = $window
-    $languageMenu.Tag = $window
-    $themeMenu.Tag = $window
+    $timer.Tag = $window
 
-    Set-DiagTheme -Ui $window -Name $Theme
-    Update-DiagLanguage -Ui $window
-    $startTab = 0
-    if ($Advanced) { $startTab = 1 }
-    Set-DiagTab -Ui $window -Index $startTab
+    Set-DiagButtonLayout -Ui $window
+    Update-DiagView -Ui $window
+    if ($Advanced) { Set-DiagDetails -Ui $window -Visible $true }
     $form.Show()
     [System.Windows.Forms.Application]::DoEvents()
+    Set-DiagTitleBar -Form $form -Dark ([bool]$script:Palette['IsDark'])
     return $window
 }
 
-function Set-DiagTheme {
-    param($Ui, [string]$Name)
-    Set-DiagPalette -Name $Name
-    if ($null -eq $Ui -or $Ui.Form.IsDisposed) { return }
-    $Ui.Form.SuspendLayout()
-    $Ui.Form.BackColor = $script:Palette['Bg']
-    Set-DiagControlColors -Control $Ui.Form
-    $Ui.Form.ResumeLayout($false)
-    foreach ($item in $Ui.ThemeMenu.Items) { $item.Checked = ([string]$item.Tag -eq $script:ThemeName) }
-    Set-DiagTitleBar -Form $Ui.Form -Dark ([bool]$script:Palette['IsDark'])
-}
-
-# A drawing error would otherwise only show as an empty control, so the first one is written to the log.
-function Show-DiagPaintError {
+# The visible buttons share the 748 px row evenly.
+function Set-DiagButtonLayout {
     param($Ui)
-    if (-not $script:PaintError -or $script:PaintErrorShown -or $Ui.Form.IsDisposed) { return }
-    $script:PaintErrorShown = $true
-    Add-DiagLog $Ui ('Drawing error: ' + $script:PaintError) -NoDoEvents
-    $Ui.Status.Text = 'Drawing error, see the Log tab'
-}
-
-function Set-DiagTab {
-    param($Ui, [int]$Index)
-    if ($Ui.Form.IsDisposed) { return }
-    Show-DiagPaintError -Ui $Ui
-    for ($i = 0; $i -lt @($Ui.Pages).Count; $i++) { $Ui.Pages[$i].Visible = ($i -eq $Index) }
-    $Ui.Tabs.Tag['Selected'] = $Index
-    $Ui.Tabs.Invalidate()
-}
-
-function Open-DiagFinding {
-    param($Ui, [int]$Index)
-    if ($Ui.Form.IsDisposed) { return }
-    Set-DiagTab -Ui $Ui -Index 1
-    if ($Index -ge 0 -and $Index -lt $Ui.List.Items.Count) {
-        $item = $Ui.List.Items[$Index]
-        $item.Selected = $true
-        $item.Focused = $true
-        $item.EnsureVisible()
+    $keys = @('Copy', 'Toggle', 'Collect', 'Usb')
+    if ($Ui.SendVisible) { $keys += 'Send' }
+    $keys += 'Close'
+    $gap = 8
+    $width = [int][math]::Floor((748 - $gap * ($keys.Count - 1)) / $keys.Count)
+    $x = 16
+    foreach ($key in $keys) {
+        $Ui.Buttons[$key].SetBounds($x, 394, $width, 32)
+        $x += $width + $gap
     }
-    [void]$Ui.List.Focus()
 }
 
-function Update-DiagDevice {
-    param($Ui, $Device)
+function Set-DiagDetails {
+    param($Ui, [bool]$Visible)
     if ($Ui.Form.IsDisposed) { return }
-    $Ui.Model = Get-DeviceValue $Device 'Model'
-    $Ui.OsBuild = Get-DeviceValue $Device 'OSBuild'
-    $serial = Get-DeviceValue $Device 'SerialNumber'
-    if ($serial) { $Ui.Serial = $serial }
-    Update-DiagSubtitle -Ui $Ui
+    $Ui.DetailsVisible = $Visible
+    $Ui.DetailsPanel.Visible = $Visible
+    $height = $script:DiagHeightSimple
+    $key = 'BtnShowDetails'
+    if ($Visible) {
+        $height = $script:DiagHeightFull
+        $key = 'BtnHideDetails'
+    }
+    $Ui.Form.ClientSize = New-Object System.Drawing.Size(780, $height)
+    $area = [System.Windows.Forms.Screen]::FromControl($Ui.Form).WorkingArea
+    if ($Ui.Form.Bottom -gt $area.Bottom) { $Ui.Form.Top = [math]::Max($area.Top, $area.Bottom - $Ui.Form.Height) }
+    $Ui.Buttons['Toggle'].Text = Get-UiText $key
 }
 
 function Update-DiagSubtitle {
     param($Ui)
     if ($Ui.Form.IsDisposed) { return }
-    $lang = $script:Lang
-    $parts = New-Object System.Collections.Generic.List[string]
-    if ($Ui.Computer) { $parts.Add([string]$Ui.Computer) }
-    if ($Ui.Serial) { $parts.Add(('{0}: {1}' -f (Get-UiText 'SerialNumber' $lang), $Ui.Serial)) }
-    if ($Ui.Model) { $parts.Add([string]$Ui.Model) }
-    if ($Ui.OsBuild) { $parts.Add(('{0} {1}' -f (Get-UiText 'TicketOsBuild' $lang), $Ui.OsBuild)) }
-    $separator = ' {0} ' -f [char]0x00B7
-    $Ui.SubLabel.Text = $parts -join $separator
+    $Ui.SubLabel.Text = '{0}   {1}: {2}' -f $Ui.Computer, (Get-UiText 'SerialNumber'), $Ui.Serial
 }
 
-function Update-DiagHeader {
-    param($Ui)
+function Update-DiagDevice {
+    param($Ui, $Device)
     if ($Ui.Form.IsDisposed) { return }
-    $order = @('Copy', 'Usb', 'Send', 'Collect', 'Language', 'Theme')
-    $widths = @{}
-    $total = 0
-    foreach ($key in $order) {
-        if ($key -eq 'Send' -and -not $Ui.SendVisible) { continue }
-        if ($key -eq 'Language') { continue }
-        $widths[$key] = (Measure-DiagText -Text $Ui.Buttons[$key].Text -FontKey 'Ui').Width + 24
-        $total += $widths[$key]
-    }
-    $available = 884 - 190
-    if ($total -gt $available) {
-        $cut = [int][math]::Ceiling(($total - $available) / $widths.Count)
-        foreach ($key in @($widths.Keys)) { $widths[$key] = $widths[$key] - $cut }
-        $total = $available
-    }
-    $x = 884 - $total
-    foreach ($key in $order) {
-        if (-not $widths.ContainsKey($key)) { continue }
-        $Ui.Buttons[$key].SetBounds($x, 6, $widths[$key], 32)
-        $x += $widths[$key]
-    }
+    $serial = Get-DeviceValue $Device 'SerialNumber'
+    if ($serial) { $Ui.Serial = $serial }
+    Update-DiagSubtitle -Ui $Ui
 }
 
-function Update-DiagTabs {
+function Update-DiagSteps {
     param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
-    $names = @(
-        (Get-UiText 'TabOverview')
-        ('{0} ({1})' -f (Get-UiText 'TabFindings'), ([int]$Ui.Counts['Error'] + [int]$Ui.Counts['Warning'] + [int]$Ui.Counts['Info']))
-        (Get-UiText 'TabChecks')
-        (Get-UiText 'TabLog')
-    )
-    $items = @()
-    $x = 16
-    foreach ($name in $names) {
-        $width = (Measure-DiagText -Text $name -FontKey 'UiSemi').Width + 28
-        $items += @{ Text = $name; X = $x; W = $width }
-        $x += $width + 4
+    for ($i = 0; $i -lt @($Ui.StepKeys).Count; $i++) {
+        $style = Get-StepStyle $Ui.StepStates[$i]
+        $nameKey = 'Text'
+        if ($Ui.StepStates[$i] -eq 'pending') { $nameKey = 'Text3' }
+        $Ui.StepGlyphs[$i].Text = $style.Glyph
+        $Ui.StepGlyphs[$i].ForeColor = $script:Palette[$style.Key]
+        $Ui.StepNames[$i].ForeColor = $script:Palette[$nameKey]
     }
-    $Ui.Tabs.Tag['Items'] = $items
-    $Ui.Tabs.Invalidate()
-}
-
-function Update-DiagStats {
-    param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
-    $errors = [int]$Ui.Counts['Error']
-    $warnings = [int]$Ui.Counts['Warning']
-    $info = [int]$Ui.Counts['Info']
-    $completed = 0
-    foreach ($state in $Ui.StepStates) {
-        if ($state -eq 'done' -or $state -eq 'failed') { $completed++ }
-    }
-    $cards = $Ui.StatCards
-    $cards['Errors']['Number'].Text = [string]$errors
-    $cards['Warnings']['Number'].Text = [string]$warnings
-    $cards['Info']['Number'].Text = [string]$info
-    $cards['Checks']['Number'].Text = '{0} / {1}' -f $completed, @($Ui.StepKeys).Count
-    $errorKey = 'Text'
-    if ($errors -gt 0) { $errorKey = 'ErrFg' }
-    $warningKey = 'Text'
-    if ($warnings -gt 0) { $warningKey = 'WarnFg' }
-    Set-DiagStyle -Control $cards['Errors']['Number'] -Fore $errorKey
-    Set-DiagStyle -Control $cards['Warnings']['Number'] -Fore $warningKey
 }
 
 function Update-DiagProgress {
     param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
     $total = [math]::Max(1, @($Ui.StepKeys).Count)
     $completed = 0
     foreach ($state in $Ui.StepStates) {
-        if ($state -eq 'done' -or $state -eq 'failed') { $completed++ }
+        if ($state -ne 'pending' -and $state -ne 'active') { $completed++ }
     }
     $Ui.ProgressFill.Width = [int][math]::Floor($Ui.ProgressTrack.Width * $completed / $total)
 }
 
-function Update-DiagChecks {
+function Update-DiagStatus {
     param($Ui)
     if ($Ui.Form.IsDisposed) { return }
-    $rows = @($Ui.Checks.Tag['Rows'])
-    for ($i = 0; $i -lt $rows.Count; $i++) {
-        $row = $rows[$i]
-        $row['Name'] = Get-UiText $Ui.StepKeys[$i]
-        $row['N'] = ''
-        switch ($Ui.StepStates[$i]) {
-            'active' {
-                $row['Glyph'] = [string][char]0x25B6
-                $row['Key'] = 'Accent'
-            }
-            'done' {
-                $row['Glyph'] = [string][char]0x2713
-                $row['Key'] = 'OkFg'
-                $row['N'] = [string]$Ui.StepCounts[$i]
-            }
-            'failed' {
-                $row['Glyph'] = [string][char]0x2715
-                $row['Key'] = 'ErrFg'
-                $row['N'] = [string]$Ui.StepCounts[$i]
-            }
-            default {
-                $row['Glyph'] = [string][char]0x25CB
-                $row['Key'] = 'Text3'
-            }
-        }
-    }
-    $Ui.Checks.Tag['Header'] = Get-UiText 'TabFindings'
-    $Ui.Checks.Invalidate()
-}
-
-function Update-DiagOverview {
-    param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
-    $Ui.Pages[0].AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
-    $lang = $script:Lang
-    $verdict = $null
-    $stepList = @()
     if ($Ui.Done) {
-        $verdict = Get-Verdict -Findings $Ui.Findings -Language $lang
-        $stepList = @($verdict.Steps)
+        $Ui.Status.Text = (Get-UiText 'StatusDone') -f $Ui.ErrorCount, $Ui.WarningCount
     }
-
-    # Verdict card
-    $headline = Get-UiText 'Running' $lang
-    $message = ''
-    $barKey = 'Text3'
-    if ($Ui.Done) {
-        $headline = $verdict.Headline
-        $message = $verdict.Message
-        $barKey = Get-VerdictKey $verdict
-    }
-    Set-DiagStyle -Control $Ui.VerdictCard -Bar $barKey
-    $Ui.VerdictHeadline.Text = $headline
-    $headlineWidth = [math]::Min(640, (Measure-DiagText -Text $headline -FontKey 'Headline').Width + 8)
-    $Ui.VerdictHeadline.Width = $headlineWidth
-    $Ui.VerdictText.Text = $message
-    if ($Ui.Done) {
-        $pill = Get-VerdictPill -Verdict $verdict -Language $lang
-        Set-DiagPill -Pill $Ui.VerdictPill -Text $pill.Text -Fill $pill.Fill -Fore $pill.Fore -AutoWidth
-        $Ui.VerdictPill.Left = 18 + $headlineWidth + 8
-    }
-    $Ui.VerdictPill.Visible = $Ui.Done
-    $Ui.ProgressTrack.Visible = (-not $Ui.Done)
-
-    # Phase chips
-    for ($i = 0; $i -lt @($Ui.PhaseKeys).Count; $i++) {
-        $phaseStatus = 'Pending'
-        if ($Ui.Done) {
-            foreach ($phase in @($Ui.Phases)) {
-                if ($null -ne $phase -and $phase.Key -eq $Ui.PhaseKeys[$i]) { $phaseStatus = $phase.Status }
-            }
-        }
-        $style = Get-PhaseStyle $phaseStatus
-        $phaseName = Get-UiText ('Phase' + $Ui.PhaseKeys[$i]) $lang
-        Set-DiagPill -Pill $Ui.PhasePills[$i] -Text ('{0} {1}' -f (Get-PhaseGlyph $phaseStatus), $phaseName) -Fill $style.Fill -Fore $style.Fore
-    }
-
-    # Do this now
-    $top = 144
-    if ($stepList.Count -gt 0) {
-        $Ui.DoNowHeading.Text = Get-UiText 'DoNow' $lang
-        $Ui.DoNowText.Text = Format-NumberedSteps $stepList
-        $textHeight = (Measure-DiagText -Text $Ui.DoNowText.Text -FontKey 'Ui' -Width 796).Height + 8
-        $Ui.DoNowText.SetBounds(18, 32, 810, $textHeight)
-        $Ui.DoNowCard.SetBounds(0, $top, 846, (32 + $textHeight + 10))
-        $Ui.DoNowCard.Visible = $true
-        $top += $Ui.DoNowCard.Height + 10
+    elseif ($Ui.ActiveIndex -ge 0) {
+        $Ui.Status.Text = (Get-UiText 'StatusChecking') -f (Get-UiText $Ui.StepKeys[$Ui.ActiveIndex])
     }
     else {
-        $Ui.DoNowCard.Visible = $false
+        $Ui.Status.Text = Get-UiText 'StatusStarting'
     }
+}
 
-    # Needs a look: errors and warnings after the top finding
-    $candidates = New-Object System.Collections.Generic.List[object]
-    if ($Ui.Done) {
-        $all = @($Ui.Findings)
-        for ($i = 0; $i -lt $all.Count; $i++) {
-            if ($null -ne $all[$i] -and ($all[$i].Severity -eq 'Error' -or $all[$i].Severity -eq 'Warning')) {
-                $candidates.Add(@{ Index = $i; Finding = $all[$i] })
-            }
-        }
-        if (-not $verdict.Neutral -and $verdict.FindingId -and $candidates.Count -gt 0) { $candidates.RemoveAt(0) }
-    }
-    $shown = [math]::Min(4, $candidates.Count)
-    $Ui.NeedsHeading.Visible = ($shown -gt 0)
-    if ($shown -gt 0) {
-        $Ui.NeedsHeading.Text = Get-UiText 'NeedsLook' $lang
-        $Ui.NeedsHeading.SetBounds(0, $top, 846, 22)
-        $top += 28
-    }
-    for ($i = 0; $i -lt 4; $i++) {
-        $row = $Ui.NeedsRows[$i]
-        if ($i -ge $shown) {
-            $row['Card'].Visible = $false
-            continue
-        }
-        $finding = $candidates[$i]['Finding']
-        $text = Get-FindingText -Finding $finding -Language $lang
-        $separator = ' {0} ' -f [char]0x00B7
-        Set-DiagStyle -Control $row['Card'] -Bar (Get-SeverityKey $finding.Severity)
-        $row['Message'].Text = $text.Message
-        $row['Area'].Text = '{0}{1}{2}' -f $finding.Area, $separator, (Get-UiText ('Sev' + $finding.Severity) $lang)
-        $row['Open'].Text = Get-UiText 'BtnOpen' $lang
-        $row['Open'].Tag['Finding'] = [int]$candidates[$i]['Index']
-        $row['Card'].SetBounds(0, $top, 846, 46)
-        $row['Card'].Visible = $true
-        $top += 52
-    }
+# The live part of the window: check list, progress bar and status line.
+function Update-DiagRunView {
+    param($Ui)
+    if ($Ui.Form.IsDisposed) { return }
+    Update-DiagSteps -Ui $Ui
+    Update-DiagProgress -Ui $Ui
+    Update-DiagStatus -Ui $Ui
 }
 
 function Update-DiagFindings {
     param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
     $lang = $script:Lang
     $list = $Ui.List
-    $selected = -1
-    if ($list.SelectedIndices.Count -gt 0) { $selected = $list.SelectedIndices[0] }
     $list.BeginUpdate()
     $list.Items.Clear()
     if ($Ui.Done) {
@@ -3141,50 +2564,78 @@ function Update-DiagFindings {
             $item = New-Object System.Windows.Forms.ListViewItem((Get-UiText ('Sev' + $finding.Severity) $lang))
             [void]$item.SubItems.Add([string]$finding.Area)
             [void]$item.SubItems.Add($text.Message)
-            $item.Tag = @{ Severity = [string]$finding.Severity }
+            $detailText = $text.Message
+            if (@($text.Steps).Count -gt 0) { $detailText = $detailText + "`r`n`r`n" + (Format-NumberedSteps $text.Steps) }
+            $item.Tag = $detailText
             $item.ToolTipText = $text.Message
+            $backKey = 'Card'
+            $foreKey = 'Text2'
+            switch ([string]$finding.Severity) {
+                'Error' {
+                    $backKey = 'ErrBg'
+                    $foreKey = 'ErrFg'
+                }
+                'Warning' {
+                    $backKey = 'WarnBg'
+                    $foreKey = 'WarnFg'
+                }
+            }
+            $item.BackColor = $script:Palette[$backKey]
+            $item.ForeColor = $script:Palette[$foreKey]
             [void]$list.Items.Add($item)
         }
     }
     $list.EndUpdate()
-    $available = $list.Width - $list.Columns[0].Width - $list.Columns[1].Width
-    if ($list.IsHandleCreated -and $list.Items.Count -gt 0) {
-        $rowHeight = $list.GetItemRect(0).Height
-        if (($list.Items.Count * $rowHeight) -gt $list.ClientSize.Height) { $available -= [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth }
-    }
-    $list.Columns[2].Width = [math]::Max(120, $available)
-    if ($selected -ge 0 -and $selected -lt $list.Items.Count) { $list.Items[$selected].Selected = $true }
+    $Ui.Detail.Text = ''
+    if ($Ui.Done -and $list.Items.Count -eq 0) { $Ui.Detail.Text = Get-UiText 'NoFindings' $lang }
+    elseif ($Ui.Done) { $Ui.Detail.Text = Get-UiText 'SelectFinding' $lang }
 }
 
-function Update-DiagDetail {
+# Everything that depends on the results: verdict, phases, steps to take and the findings list.
+function Update-DiagView {
     param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
+    if ($null -eq $Ui -or $Ui.Form.IsDisposed) { return }
     $lang = $script:Lang
-    $index = -1
-    if ($Ui.List.SelectedIndices.Count -gt 0) { $index = $Ui.List.SelectedIndices[0] }
-    $all = @($Ui.Findings)
-    if ($Ui.Done -and $index -ge 0 -and $index -lt $all.Count) {
-        $text = Get-FindingText -Finding $all[$index] -Language $lang
-        $Ui.DetailMessage.Text = $text.Message
-        $Ui.DetailSteps.Text = Format-NumberedSteps $text.Steps
-        Set-DiagStyle -Control $Ui.DetailCard -Bar (Get-SeverityKey $all[$index].Severity)
-        return
-    }
-    $Ui.DetailMessage.Text = ''
-    if ($Ui.Done -and $all.Count -eq 0) { $Ui.DetailMessage.Text = Get-UiText 'NoFindings' $lang }
-    elseif ($Ui.Done) { $Ui.DetailMessage.Text = Get-UiText 'SelectFinding' $lang }
-    $Ui.DetailSteps.Text = ''
-    Set-DiagStyle -Control $Ui.DetailCard -Bar 'Text3'
-}
+    $Ui.Form.SuspendLayout()
+    try {
+        Update-DiagSubtitle -Ui $Ui
+        Update-DiagRunView -Ui $Ui
 
-function Update-DiagRunView {
-    param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
-    Update-DiagChecks -Ui $Ui
-    Update-DiagStats -Ui $Ui
-    Update-DiagTabs -Ui $Ui
-    Update-DiagProgress -Ui $Ui
-    Update-DiagStatus -Ui $Ui
+        $headline = Get-UiText 'Running' $lang
+        $message = ''
+        $barKey = 'Text3'
+        $headlineKey = 'Text'
+        $stepList = @()
+        if ($Ui.Done) {
+            $verdict = Get-Verdict -Findings $Ui.Findings -Language $lang
+            $headline = $verdict.Headline
+            $message = $verdict.Message
+            $barKey = Get-VerdictKey $verdict
+            $headlineKey = $barKey
+            $stepList = @($verdict.Steps)
+        }
+        $Ui.VerdictBar.BackColor = $script:Palette[$barKey]
+        $Ui.VerdictHeadline.ForeColor = $script:Palette[$headlineKey]
+        $Ui.VerdictHeadline.Text = $headline
+        $Ui.VerdictText.Text = $message
+
+        for ($i = 0; $i -lt @($Ui.PhaseKeys).Count; $i++) {
+            $phaseStatus = 'Pending'
+            if ($Ui.Done) {
+                foreach ($phase in @($Ui.Phases)) {
+                    if ($null -ne $phase -and $phase.Key -eq $Ui.PhaseKeys[$i]) { $phaseStatus = $phase.Status }
+                }
+            }
+            $Ui.PhaseLabels[$i].Text = '{0} {1}' -f (Get-PhaseGlyph $phaseStatus), (Get-UiText ('Phase' + $Ui.PhaseKeys[$i]) $lang)
+            $Ui.PhaseLabels[$i].ForeColor = $script:Palette[(Get-PhaseKey $phaseStatus)]
+        }
+
+        $Ui.StepsHeading.Text = Get-UiText 'DoNow' $lang
+        $Ui.StepsHeading.Visible = ($stepList.Count -gt 0)
+        $Ui.StepsBox.Text = Format-NumberedSteps $stepList
+        Update-DiagFindings -Ui $Ui
+    }
+    finally { $Ui.Form.ResumeLayout($true) }
 }
 
 function Reset-DiagRun {
@@ -3195,84 +2646,71 @@ function Reset-DiagRun {
         $Ui.StepCounts[$i] = 0
     }
     $Ui.ActiveIndex = -1
-    $Ui.Counts = @{ Error = 0; Warning = 0; Info = 0 }
     Update-DiagRunView -Ui $Ui
 }
 
-function Stop-DiagTimer {
-    param($Ui)
-    $timer = $Ui.Timer
-    if ($null -eq $timer) { return }
-    $Ui.Timer = $null
-    try { $timer.Stop() } catch { }
-    try { $timer.Dispose() } catch { }
-}
-
-function Stop-DiagWorker {
-    param($Ui)
-    if ($null -eq $Ui) { return }
-    Stop-DiagTimer -Ui $Ui
-    $worker = $Ui.Worker
-    if ($null -eq $worker) { return }
-    $Ui.Worker = $null
-    $running = $false
-    try { $running = ([string]$worker.Ps.InvocationStateInfo.State -eq 'Running') } catch { }
-    if ($running) {
-        # Asynchronous stop, and no Dispose: both would block until the current check returns.
-        try { [void]$worker.Ps.BeginStop($null, $null) } catch { }
-        return
-    }
-    try { $worker.Ps.Dispose() } catch { }
-}
-
-# Runs the checks in a second runspace (this script with -WorkerState) and follows its progress with a timer.
-function Start-DiagWorker {
-    param($Ui, [string]$ScriptPath, [hashtable]$Parameters)
-    $sync = [hashtable]::Synchronized(@{
-            Done = $false; Error = ''; States = $null; StepCounts = $null
-            ErrorCount = 0; WarningCount = 0; InfoCount = 0; DeviceInfo = $null; Result = $null
-        })
+function Start-DiagRunspace {
+    param([string]$ScriptPath, [hashtable]$Parameters)
     $ps = [powershell]::Create()
     try {
         [void]$ps.AddCommand($ScriptPath)
         foreach ($name in $Parameters.Keys) { [void]$ps.AddParameter($name, $Parameters[$name]) }
-        [void]$ps.AddParameter('WorkerState', $sync)
         $handle = $ps.BeginInvoke()
     }
     catch {
         $ps.Dispose()
         throw
     }
-    $Ui.Worker = @{ Ps = $ps; Handle = $handle; Sync = $sync }
+    return @{ Ps = $ps; Handle = $handle }
+}
+
+# Stops the worker or the job named in the window state. Safe to call when nothing runs.
+function Stop-DiagRunspace {
+    param($Ui, [string]$Name)
+    if ($null -eq $Ui) { return }
+    $run = $Ui[$Name]
+    if ($null -eq $run) { return }
+    $Ui[$Name] = $null
+    $running = $false
+    try { $running = ([string]$run.Ps.InvocationStateInfo.State -eq 'Running') } catch { }
+    if ($running) {
+        # Asynchronous stop, and no Dispose: both would block until the current command returns.
+        try { [void]$run.Ps.BeginStop($null, $null) } catch { }
+        return
+    }
+    try { $run.Ps.Dispose() } catch { }
+}
+
+# Runs the checks in a second runspace (this script with -WorkerState) and follows its progress with the timer.
+function Start-DiagWorker {
+    param($Ui, [string]$ScriptPath, [hashtable]$Parameters)
+    $sync = [hashtable]::Synchronized(@{
+            Done = $false; Error = ''; States = $null; StepCounts = $null; DeviceInfo = $null; Result = $null
+        })
+    $Parameters['WorkerState'] = $sync
+    $run = Start-DiagRunspace -ScriptPath $ScriptPath -Parameters $Parameters
+    $run['Sync'] = $sync
+    $Ui.Worker = $run
     $Ui.WorkerFinished = $false
     $Ui.WorkerResult = $null
     $Ui.WorkerError = ''
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 100
-    $timer.Tag = $Ui
-    $timer.Add_Tick({
-            $state = $this.Tag
-            if ($state -is [hashtable]) { Update-DiagWorker -Ui $state }
-        })
-    $Ui.Timer = $timer
-    $timer.Start()
+    $Ui.Timer.Start()
 }
 
 # Called by the timer. Reads the shared hashtable, updates the view, never throws.
 function Update-DiagWorker {
     param($Ui)
     try {
-        if ($null -eq $Ui) { return }
-        if ($Ui.Form.IsDisposed) {
-            Stop-DiagWorker -Ui $Ui
-            return
-        }
         $worker = $Ui.Worker
-        if ($null -eq $worker) {
-            Stop-DiagTimer -Ui $Ui
+        if ($null -eq $worker -or $Ui.WorkerFinished) { return }
+        if ($Ui.Form.IsDisposed) {
+            Stop-DiagRunspace -Ui $Ui -Name 'Worker'
             return
         }
         $sync = $worker.Sync
+        # Read in this order: when the worker has ended, its last states and its Done flag are already visible.
+        $ended = ([string]$worker.Ps.InvocationStateInfo.State -in 'Failed', 'Stopped', 'Completed')
+        $finished = [bool]$sync['Done']
         $changed = $false
         $states = $sync['States']
         $counts = $sync['StepCounts']
@@ -3289,13 +2727,6 @@ function Update-DiagWorker {
                 }
             }
         }
-        $errors = [int]$sync['ErrorCount']
-        $warnings = [int]$sync['WarningCount']
-        $info = [int]$sync['InfoCount']
-        if ($errors -ne $Ui.Counts['Error'] -or $warnings -ne $Ui.Counts['Warning'] -or $info -ne $Ui.Counts['Info']) {
-            $Ui.Counts = @{ Error = $errors; Warning = $warnings; Info = $info }
-            $changed = $true
-        }
         $device = $sync['DeviceInfo']
         if ($null -ne $device -and -not $Ui.DeviceApplied) {
             $Ui.DeviceApplied = $true
@@ -3303,25 +2734,19 @@ function Update-DiagWorker {
         }
         if ($changed) { Update-DiagRunView -Ui $Ui }
         Show-DiagPaintError -Ui $Ui
-        if ($sync['Done']) {
-            Stop-DiagTimer -Ui $Ui
+        if ($finished) {
             if ($sync['Error']) { $Ui.WorkerError = [string]$sync['Error'] }
             else { $Ui.WorkerResult = $sync['Result'] }
             $Ui.WorkerFinished = $true
         }
-        elseif ([string]$worker.Ps.InvocationStateInfo.State -in 'Failed', 'Stopped', 'Completed') {
-            Stop-DiagTimer -Ui $Ui
+        elseif ($ended) {
             $Ui.WorkerError = 'The worker ended without a result.'
             $Ui.WorkerFinished = $true
         }
     }
     catch {
-        try {
-            Stop-DiagTimer -Ui $Ui
-            $Ui.WorkerError = [string]$_.Exception.Message
-            $Ui.WorkerFinished = $true
-        }
-        catch { }
+        $Ui.WorkerError = [string]$_.Exception.Message
+        $Ui.WorkerFinished = $true
     }
 }
 
@@ -3329,11 +2754,12 @@ function Update-DiagWorker {
 function Show-DiagResults {
     param($Ui, $Report, $Titles, $Findings, $Phases, [string]$HtmlPath, [string]$JsonPath, [string]$TxtPath, [string]$OutputPath, [string]$BaseName, [string]$UploadAddress, $UploadCheck)
     if ($Ui.Form.IsDisposed) { return }
-    $counts = @{ Error = 0; Warning = 0; Info = 0 }
+    $errors = 0
+    $warnings = 0
     foreach ($finding in @($Findings)) {
         if ($null -eq $finding) { continue }
-        $severity = [string]$finding.Severity
-        if ($counts.ContainsKey($severity)) { $counts[$severity]++ }
+        if ($finding.Severity -eq 'Error') { $errors++ }
+        elseif ($finding.Severity -eq 'Warning') { $warnings++ }
     }
     $Ui.Report = $Report
     $Ui.Titles = $Titles
@@ -3344,14 +2770,13 @@ function Show-DiagResults {
     $Ui.TxtPath = $TxtPath
     $Ui.OutputPath = $OutputPath
     $Ui.BaseName = $BaseName
-    $Ui.Counts = $counts
-    $Ui.ErrorCount = $counts['Error']
-    $Ui.WarningCount = $counts['Warning']
+    $Ui.ErrorCount = $errors
+    $Ui.WarningCount = $warnings
     for ($i = 0; $i -lt $Ui.StepStates.Length; $i++) {
-        if ($Ui.StepStates[$i] -ne 'failed') { $Ui.StepStates[$i] = 'done' }
+        if ($Ui.StepStates[$i] -eq 'pending' -or $Ui.StepStates[$i] -eq 'active') { $Ui.StepStates[$i] = 'done' }
     }
     $Ui.Done = $true
-    Update-DiagLanguage -Ui $Ui
+    Update-DiagView -Ui $Ui
 
     $reportExists = ($HtmlPath -and (Test-Path $HtmlPath))
     if ($reportExists) { Add-DiagLog $Ui ((Get-UiText 'LogReport') -f $HtmlPath) }
@@ -3365,10 +2790,10 @@ function Show-DiagResults {
     if ($UploadCheck -and $UploadCheck.Ok) {
         $Ui.UploadUrl = $UploadAddress
         $Ui.UploadTarget = $UploadCheck.Target
-        $Ui.Buttons['Send'].Visible = $true
         $Ui.SendVisible = $true
-        Update-DiagHeader -Ui $Ui
+        $Ui.Buttons['Send'].Visible = $true
         $Ui.Buttons['Send'].Enabled = $true
+        Set-DiagButtonLayout -Ui $Ui
     }
     elseif ($UploadCheck) {
         Add-DiagLog $Ui ((Get-UiText 'LogUploadRejected') -f (Get-UiText $UploadCheck.Reason))
@@ -3376,65 +2801,12 @@ function Show-DiagResults {
     Show-DiagPaintError -Ui $Ui
 }
 
-function Update-DiagStatus {
-    param($Ui)
-    if ($Ui.Form.IsDisposed) { return }
-    if ($Ui.Done) {
-        $Ui.Status.Text = (Get-UiText 'StatusDone') -f $Ui.ErrorCount, $Ui.WarningCount
-    }
-    elseif ($Ui.ActiveIndex -ge 0) {
-        $key = $Ui.StepKeys[$Ui.ActiveIndex]
-        $Ui.Status.Text = (Get-UiText 'StatusChecking') -f (Get-UiText $key)
-    }
-    else {
-        $Ui.Status.Text = Get-UiText 'StatusStarting'
-    }
-}
-
-function Update-DiagLanguage {
-    param($Ui)
-    if ($null -eq $Ui -or $Ui.Form.IsDisposed) { return }
-    $lang = $script:Lang
-    $Ui.Form.SuspendLayout()
-    try {
-        Update-DiagSubtitle -Ui $Ui
-
-        $Ui.Buttons['Copy'].Text = Get-UiText 'BtnCopy' $lang
-        $Ui.Buttons['Usb'].Text = Get-UiText 'BtnUsb' $lang
-        $Ui.Buttons['Send'].Text = Get-UiText 'BtnSend' $lang
-        $Ui.Buttons['Collect'].Text = Get-UiText 'BtnCollect' $lang
-        $Ui.Buttons['Language'].Text = Get-UiText 'BtnLanguage' $lang
-        $Ui.Buttons['Theme'].Text = Get-UiText 'BtnTheme' $lang
-        $Ui.Buttons['OpenReport'].Text = Get-UiText 'BtnOpenReport' $lang
-        $Ui.Buttons['AllDetails'].Text = Get-UiText 'BtnAllDetails' $lang
-        Update-DiagHeader -Ui $Ui
-
-        $Ui.StatCards['Errors']['Caption'].Text = Get-UiText 'StatErrors' $lang
-        $Ui.StatCards['Warnings']['Caption'].Text = Get-UiText 'StatWarnings' $lang
-        $Ui.StatCards['Info']['Caption'].Text = Get-UiText 'StatInfo' $lang
-        $Ui.StatCards['Checks']['Caption'].Text = Get-UiText 'TabChecks' $lang
-
-        foreach ($item in $Ui.LangMenu.Items) { $item.Checked = ([string]$item.Tag -eq $lang) }
-
-        Update-DiagTabs -Ui $Ui
-        Update-DiagChecks -Ui $Ui
-        Update-DiagStats -Ui $Ui
-        Update-DiagProgress -Ui $Ui
-        Update-DiagStatus -Ui $Ui
-        Update-DiagOverview -Ui $Ui
-        Update-DiagFindings -Ui $Ui
-        Update-DiagDetail -Ui $Ui
-    }
-    finally { $Ui.Form.ResumeLayout($true) }
-}
-
 function Set-DiagStep {
-    param($Ui, [int]$Index, [string]$State, [int]$FindingCount = 0, [hashtable]$Counts = $null)
+    param($Ui, [int]$Index, [string]$State, [int]$FindingCount = 0)
     if ($Ui.Form.IsDisposed) { return }
     $Ui.StepStates[$Index] = $State
     if ($State -eq 'active') { $Ui.ActiveIndex = $Index }
     else { $Ui.StepCounts[$Index] = $FindingCount }
-    if ($null -ne $Counts) { $Ui.Counts = $Counts }
     Update-DiagRunView -Ui $Ui
     [System.Windows.Forms.Application]::DoEvents()
 }
@@ -3529,84 +2901,185 @@ function Copy-DiagToUsb {
     return $target
 }
 
-function Get-DiagZip {
-    param($Ui)
-    if ($Ui.ZipPath -and (Test-Path $Ui.ZipPath)) { return $Ui.ZipPath }
-    $Ui.Status.Text = Get-UiText 'LogCollecting'
-    Add-DiagLog $Ui (Get-UiText 'LogCollecting')
-    $folder = Join-Path $Ui.OutputPath ($Ui.BaseName + '-logs')
+# Builds the log package. Runs in the job runspace; the job state carries the paths and the stage text.
+function New-DiagZip {
+    param([hashtable]$Job)
+    $zip = [string]$Job['ZipPath']
+    if ($zip -and (Test-Path -LiteralPath $zip)) { return $zip }
+    $Job['Stage'] = Get-UiText 'LogCollecting'
+    $folder = Join-Path $Job['OutputPath'] ($Job['BaseName'] + '-logs')
     Invoke-LogCollection -Folder $folder | Out-Null
-    foreach ($path in $Ui.JsonPath, $Ui.HtmlPath, $Ui.TxtPath) {
-        if ($path -and (Test-Path $path)) { Copy-Item $path $folder -Force -ErrorAction SilentlyContinue }
+    $Job['Stage'] = Get-UiText 'JobZipping'
+    foreach ($path in $Job['JsonPath'], $Job['HtmlPath'], $Job['TxtPath']) {
+        if ($path -and (Test-Path -LiteralPath $path)) { Copy-Item $path $folder -Force -ErrorAction SilentlyContinue }
     }
     $zip = $folder + '.zip'
     Compress-Archive -Path (Join-Path $folder '*') -DestinationPath $zip -Force
-    $Ui.ZipPath = $zip
-    Add-DiagLog $Ui ((Get-UiText 'LogCollected') -f $zip)
+    $Job['ZipPath'] = $zip
     return $zip
 }
 
-function Invoke-DiagCollect {
-    param($Ui, $Button)
-    if ($Ui.Form.IsDisposed) { return }
-    $Button.Enabled = $false
-    try { Get-DiagZip $Ui | Out-Null }
+# Performs Collect, Usb or Send. Runs in the job runspace (this script with -JobState), or in the
+# window thread when no runspace could be created. Never throws; the outcome is written to the state.
+function Invoke-DiagJob {
+    param([hashtable]$Job)
+    try {
+        $zip = @(New-DiagZip -Job $Job) | Select-Object -Last 1
+        if ($Job['Action'] -eq 'Usb') {
+            $Job['Stage'] = Get-UiText 'JobUsb'
+            $Job['Result'] = [string](Copy-DiagToUsb -Files @($zip, $Job['TxtPath'], $Job['HtmlPath']))
+        }
+        elseif ($Job['Action'] -eq 'Send') {
+            $Job['Stage'] = (Get-UiText 'LogSending') -f $Job['UploadTarget']
+            $Job['Result'] = [string](Send-DiagUpload -ZipPath $zip -Url $Job['UploadUrl'])
+        }
+    }
+    catch { $Job['Error'] = Hide-UploadSecret ([string]$_.Exception.Message) }
+    $Job['Done'] = $true
+}
+
+function Start-DiagJob {
+    param($Ui, [string]$Action)
+    if ($Ui.Form.IsDisposed -or $null -ne $Ui.Job) { return }
+    if ($Action -eq 'Send') {
+        if (-not $Ui.UploadUrl) { return }
+        $check = Test-UploadUrl -Url $Ui.UploadUrl
+        if (-not $check.Ok) {
+            Add-DiagLog $Ui ((Get-UiText 'LogUploadRejected') -f (Get-UiText $check.Reason)) -NoDoEvents
+            return
+        }
+    }
+    foreach ($key in 'Collect', 'Usb', 'Send') { $Ui.Buttons[$key].Enabled = $false }
+    $stage = ''
+    if (-not ($Ui.ZipPath -and (Test-Path -LiteralPath $Ui.ZipPath))) {
+        $stage = Get-UiText 'LogCollecting'
+        Add-DiagLog $Ui $stage -NoDoEvents
+    }
+    $sync = [hashtable]::Synchronized(@{
+            Action = $Action; OutputPath = [string]$Ui.OutputPath; BaseName = [string]$Ui.BaseName
+            JsonPath = [string]$Ui.JsonPath; HtmlPath = [string]$Ui.HtmlPath; TxtPath = [string]$Ui.TxtPath
+            ZipPath = [string]$Ui.ZipPath; UploadUrl = [string]$Ui.UploadUrl; UploadTarget = [string]$Ui.UploadTarget
+            Stage = ''; Done = $false; Error = ''; Result = ''
+        })
+    $run = $null
+    if ($script:SelfPath -and (Test-Path -LiteralPath $script:SelfPath)) {
+        try { $run = Start-DiagRunspace -ScriptPath $script:SelfPath -Parameters @{ JobState = $sync } }
+        catch { $run = $null }
+    }
+    if ($null -eq $run) {
+        $Ui.Status.Text = $stage
+        [System.Windows.Forms.Application]::DoEvents()
+        Invoke-DiagJob -Job $sync
+        Complete-DiagJob -Ui $Ui -Action $Action -Sync $sync
+        return
+    }
+    $run['Sync'] = $sync
+    $run['Action'] = $Action
+    $run['Started'] = [datetime]::Now
+    $run['Stage'] = $stage
+    $Ui.Job = $run
+    $Ui.Timer.Start()
+}
+
+# Called by the timer: shows the stage and the elapsed time, and finishes the job when it is done.
+function Update-DiagJob {
+    param($Ui)
+    try {
+        $job = $Ui.Job
+        if ($null -eq $job) { return }
+        if ($Ui.Form.IsDisposed) {
+            Stop-DiagRunspace -Ui $Ui -Name 'Job'
+            return
+        }
+        $sync = $job.Sync
+        $ended = ([string]$job.Ps.InvocationStateInfo.State -in 'Failed', 'Stopped', 'Completed')
+        $finished = [bool]$sync['Done']
+        if (-not $finished -and $ended) {
+            $sync['Error'] = 'The job ended without a result.'
+            $finished = $true
+        }
+        if (-not $finished) {
+            $stage = [string]$sync['Stage']
+            if ($stage -and $stage -ne $job.Stage) {
+                $job.Stage = $stage
+                Add-DiagLog $Ui $stage -NoDoEvents
+            }
+            $seconds = [int]([datetime]::Now - $job.Started).TotalSeconds
+            $Ui.Status.Text = (Get-UiText 'JobElapsed') -f $job.Stage, $seconds
+            return
+        }
+        Stop-DiagRunspace -Ui $Ui -Name 'Job'
+        Complete-DiagJob -Ui $Ui -Action $job.Action -Sync $sync
+    }
     catch {
-        Add-DiagLog $Ui ((Get-UiText 'LogCollectFailed') -f $_.Exception.Message)
-        if (-not $Ui.Form.IsDisposed) { $Button.Enabled = $true }
+        try {
+            Stop-DiagRunspace -Ui $Ui -Name 'Job'
+            Add-DiagLog $Ui ([string]$_.Exception.Message) -NoDoEvents
+            foreach ($key in 'Collect', 'Usb') { $Ui.Buttons[$key].Enabled = $true }
+        }
+        catch { }
     }
-    if (-not $Ui.Form.IsDisposed) { Update-DiagStatus -Ui $Ui }
 }
 
-function Invoke-DiagUsb {
-    param($Ui, $Button)
+# Shows the outcome of a job in the log and enables the buttons again.
+function Complete-DiagJob {
+    param($Ui, [string]$Action, $Sync)
     if ($Ui.Form.IsDisposed) { return }
-    $Button.Enabled = $false
-    try {
-        $zip = Get-DiagZip $Ui | Select-Object -Last 1
-        $target = Copy-DiagToUsb -Files @($zip, $Ui.TxtPath, $Ui.HtmlPath)
-        if ($target) { Add-DiagLog $Ui ((Get-UiText 'LogUsbSaved') -f $target) }
-        else { Add-DiagLog $Ui (Get-UiText 'LogUsbNone') }
+    $failure = [string]$Sync['Error']
+    $zip = [string]$Sync['ZipPath']
+    $result = [string]$Sync['Result']
+    $hadZip = [bool]$Ui.ZipPath
+    if ($zip -and (Test-Path -LiteralPath $zip)) {
+        $Ui.ZipPath = $zip
+        if (-not $hadZip) { Add-DiagLog $Ui ((Get-UiText 'LogCollected') -f $zip) -NoDoEvents }
     }
-    catch { Add-DiagLog $Ui ((Get-UiText 'LogUsbFailed') -f $_.Exception.Message) }
-    if (-not $Ui.Form.IsDisposed) { $Button.Enabled = $true }
-    if (-not $Ui.Form.IsDisposed) { Update-DiagStatus -Ui $Ui }
-}
-
-function Invoke-DiagSend {
-    param($Ui, $Button)
-    if ($Ui.Form.IsDisposed -or -not $Ui.UploadUrl) { return }
-    $Button.Enabled = $false
-    try {
-        $zip = Get-DiagZip $Ui | Select-Object -Last 1
-        $Ui.Status.Text = (Get-UiText 'LogSending') -f $Ui.UploadTarget
-        Add-DiagLog $Ui ((Get-UiText 'LogSending') -f $Ui.UploadTarget)
-        $name = Send-DiagUpload -ZipPath $zip -Url $Ui.UploadUrl
-        Add-DiagLog $Ui ((Get-UiText 'LogSent') -f $name)
+    switch ($Action) {
+        'Collect' {
+            if ($failure) { Add-DiagLog $Ui ((Get-UiText 'LogCollectFailed') -f $failure) -NoDoEvents }
+        }
+        'Usb' {
+            if ($failure) { Add-DiagLog $Ui ((Get-UiText 'LogUsbFailed') -f $failure) -NoDoEvents }
+            elseif ($result) { Add-DiagLog $Ui ((Get-UiText 'LogUsbSaved') -f $result) -NoDoEvents }
+            else { Add-DiagLog $Ui (Get-UiText 'LogUsbNone') -NoDoEvents }
+        }
+        'Send' {
+            if ($failure) { Add-DiagLog $Ui ((Get-UiText 'LogSendFailed') -f $failure) -NoDoEvents }
+            else { Add-DiagLog $Ui ((Get-UiText 'LogSent') -f $result) -NoDoEvents }
+        }
     }
-    catch { Add-DiagLog $Ui ((Get-UiText 'LogSendFailed') -f (Hide-UploadSecret $_.Exception.Message)) }
-    if (-not $Ui.Form.IsDisposed) { $Button.Enabled = $true }
-    if (-not $Ui.Form.IsDisposed) { Update-DiagStatus -Ui $Ui }
+    $Ui.Buttons['Collect'].Enabled = (-not $Ui.ZipPath)
+    $Ui.Buttons['Usb'].Enabled = $true
+    if ($Ui.UploadUrl) { $Ui.Buttons['Send'].Enabled = $true }
+    Update-DiagStatus -Ui $Ui
 }
 
 # Main
 
-# In worker mode an unhandled error ends the run and is reported to the window.
+# In worker or job mode an unhandled error ends the run and is reported to the window.
 # Otherwise the error is written and the script carries on with the next statement.
 trap {
-    if ($WorkerState) {
-        $WorkerState['Error'] = [string]$_.Exception.Message
-        $WorkerState['Done'] = $true
+    $channel = $WorkerState
+    if ($JobState) { $channel = $JobState }
+    if ($channel) {
+        $channel['Error'] = [string]$_.Exception.Message
+        $channel['Done'] = $true
         break
     }
 }
 
-$ScriptVersion = '1.4.0'
+$ScriptVersion = '1.5.0'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
 $script:Lang = Resolve-DiagLanguage -Requested $Language
 $script:ThemeName = $Theme
+$script:SelfPath = $PSCommandPath
+
+# Job mode: log collection, USB copy or upload for the window, without checks and without a window.
+if ($JobState) {
+    Invoke-DiagJob -Job $JobState
+    return
+}
 
 # The upload address is never stored in the script: parameter first, then a config file.
 $uploadAddress = $UploadUrl
@@ -3749,9 +3222,8 @@ if ($ui) {
             Start-DiagWorker -Ui $ui -ScriptPath $PSCommandPath -Parameters $workerParameters
             $workerStarted = $true
         }
-        catch { Stop-DiagWorker -Ui $ui }
+        catch { Stop-DiagRunspace -Ui $ui -Name 'Worker' }
     }
-    Set-DiagTitleBar -Form $ui.Form -Dark ([bool]$script:Palette['IsDark'])
     if ($workerStarted) {
         $runInThread = $false
         while (-not $ui.Form.IsDisposed -and -not $ui.WorkerFinished) {
@@ -3765,7 +3237,7 @@ if ($ui) {
                 $runInThread = $true
             }
         }
-        Stop-DiagWorker -Ui $ui
+        Stop-DiagRunspace -Ui $ui -Name 'Worker'
     }
 }
 
@@ -3778,7 +3250,7 @@ if ($runInThread) {
     foreach ($step in $steps) {
         $before = $script:Findings.Count
         $stepName = Get-UiText ('Step' + $step.Key)
-        if ($ui) { Set-DiagStep $ui $stepIndex 'active' 0 (Get-FindingCounts) }
+        if ($ui) { Set-DiagStep $ui $stepIndex 'active' }
         elseif ($WorkerState) { Set-WorkerProgress -State $WorkerState -Index $stepIndex -StepState 'active' -FindingCount 0 }
         else { Write-Progress -Activity $BrandTitle -Status $stepName -PercentComplete (100 * $stepIndex / $steps.Count) }
         $state = 'done'
@@ -3787,18 +3259,15 @@ if ($runInThread) {
             $state = 'failed'
             Add-Finding -Id 'Script.CheckFailed' -Severity Warning -Area 'Script' -Values @((Get-UiText ('Step' + $step.Key) 'en'), $_.Exception.Message)
         }
+        if ($state -eq 'done') { $state = Get-StepState -From $before }
         if ($ui) {
-            Set-DiagStep $ui $stepIndex $state ($script:Findings.Count - $before) (Get-FindingCounts)
+            Set-DiagStep $ui $stepIndex $state ($script:Findings.Count - $before)
             if ($step.Key -eq 'Device') { Update-DiagDevice -Ui $ui -Device $device }
             Add-DiagLog $ui ((Get-UiText 'LogStepDone') -f $stepName, ($script:Findings.Count - $before))
         }
         elseif ($WorkerState) {
             if ($step.Key -eq 'Device') {
-                $WorkerState['DeviceInfo'] = @{
-                    Model        = (Get-DeviceValue $device 'Model')
-                    OSBuild      = (Get-DeviceValue $device 'OSBuild')
-                    SerialNumber = (Get-DeviceValue $device 'SerialNumber')
-                }
+                $WorkerState['DeviceInfo'] = @{ SerialNumber = (Get-DeviceValue $device 'SerialNumber') }
             }
             Set-WorkerProgress -State $WorkerState -Index $stepIndex -StepState $state -FindingCount ($script:Findings.Count - $before)
         }
