@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.5.0
+.VERSION 1.5.1
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,7 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.5.1 A device that waits at the sign-in screen is no longer reported as a failed enrollment.
 1.5.0 The window has the layout of 1.3 again (checks on the left, verdict, phases and steps on the
       right, details folding out below) with the Vice colours. No tabs. Log collection, USB copy and
       upload run in a second runspace, so the window no longer freezes while they work.
@@ -215,6 +216,7 @@ $script:FindingPriority = @{
     'Events.KnownCode'               = 95
     'Ime.NotInstalled'               = 96
     'Mdm.Unmanaged'                  = 97
+    'Mdm.WaitingForSignIn'           = 96
     'Device.PendingReboot'           = 98
     'Network.TpmEndpointUnreachable' = 99
     'Events.UnknownCode'             = 100
@@ -229,6 +231,7 @@ $script:Text = @{
             VerdictGreen = 'No problems found'
             VerdictGreenText = 'No errors or warnings were found. If the device still does not work as expected, send the report to second-line support.'
             VerdictUnmanaged = 'This device is not managed'
+            VerdictWaiting = 'Waiting for sign-in'
             DoNow = 'Do this now'
             PhaseProfile = 'Profile'
             PhaseJoin = 'Join'
@@ -439,6 +442,13 @@ $script:Text = @{
                 Steps   = @(
                     'There is nothing to diagnose for enrollment on an unmanaged device.'
                     'If the device should be managed, make sure it is online in OOBE so the Autopilot profile can be downloaded, then run the check again.'
+                )
+            }
+            'Mdm.WaitingForSignIn' = @{
+                Message = 'The Autopilot profile is downloaded, but the device is not joined or enrolled yet. That is normal before the user has signed in.'
+                Steps   = @(
+                    'Sign in with the work account on the setup screen. The device joins and enrolls in Intune after sign-in.'
+                    'Press Run again when the Enrollment Status Page is showing, to follow the installation.'
                 )
             }
             'Mdm.NotEnrolled' = @{
@@ -761,16 +771,22 @@ function Get-Verdict {
             }
         }
     }
-    $unmanaged = $list | Where-Object { $_.Id -eq 'Mdm.Unmanaged' } | Select-Object -First 1
+    $unmanaged = $list | Where-Object { $_.Id -eq 'Mdm.Unmanaged' -or $_.Id -eq 'Mdm.WaitingForSignIn' } | Select-Object -First 1
     if ($unmanaged -and $level -ne 'Red') {
         $text = Get-FindingText -Finding $unmanaged -Language $Language
+        $headlineKey = 'VerdictUnmanaged'
+        $neutralSteps = [string[]]@()
+        if ($unmanaged.Id -eq 'Mdm.WaitingForSignIn') {
+            $headlineKey = 'VerdictWaiting'
+            $neutralSteps = $text.Steps
+        }
         return [pscustomobject]@{
             Level     = 'Green'
             Neutral   = $true
             FindingId = $unmanaged.Id
-            Headline  = Get-UiText 'VerdictUnmanaged' $Language
+            Headline  = Get-UiText $headlineKey $Language
             Message   = $text.Message
-            Steps     = [string[]]@()
+            Steps     = $neutralSteps
         }
     }
     if ($null -eq $top) {
@@ -1335,7 +1351,7 @@ function Get-EnrollmentAttempts {
 }
 
 function Get-MdmEnrollment {
-    param([bool]$Unmanaged)
+    param([bool]$Unmanaged, [bool]$NotJoined)
     $rows = @()
     $base = 'HKLM:\SOFTWARE\Microsoft\Enrollments'
     if (-not (Test-Path $base)) { return $rows }
@@ -1391,6 +1407,9 @@ function Get-MdmEnrollment {
     $intune = @($rows | Where-Object { $_.ProviderID -eq 'MS DM Server' })
     if ($intune.Count -eq 0 -and $Unmanaged) {
         Add-Finding -Id 'Mdm.Unmanaged' -Severity Info -Area 'MDM'
+    }
+    elseif ($intune.Count -eq 0 -and $NotJoined) {
+        Add-Finding -Id 'Mdm.WaitingForSignIn' -Severity Info -Area 'MDM'
     }
     elseif ($intune.Count -eq 0) {
         Add-Finding -Id 'Mdm.NotEnrolled' -Severity Error -Area 'MDM'
@@ -3127,7 +3146,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.5.0'
+$ScriptVersion = '1.5.1'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
@@ -3206,7 +3225,8 @@ $steps = @(
     @{ Key = 'Tpm'; Action = { $report['Tpm'] = Get-TpmInfo -AttestationRequired $selfDeploying } }
     @{ Key = 'Mdm'; Action = {
             $unmanaged = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO' -and -not $autopilot.Contains('CloudAssignedTenantId'))
-            $report['MdmEnrollment'] = @(Get-MdmEnrollment -Unmanaged $unmanaged)
+            $notJoined = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO')
+            $report['MdmEnrollment'] = @(Get-MdmEnrollment -Unmanaged $unmanaged -NotJoined $notJoined)
             $enrolledNow = (@($report['MdmEnrollment'] | Where-Object { $_.ProviderID -eq 'MS DM Server' }).Count -gt 0)
             $report['EnrollmentAttempts'] = @(Get-EnrollmentAttempts)
             $failedAttempts = @($report['EnrollmentAttempts'] | Where-Object { $_.Failed })
