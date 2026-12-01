@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.7.1
+.VERSION 1.7.2
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,7 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.7.2 A device that was set up long ago is no longer told that account setup is still to come.
 1.7.1 Explains a failed Intune Management Extension install (installer attempts, installer log summary) at the
       Enrollment Status Page step "Preparing your device for mobile management". The log package gets the MSI logs
       and the Code Integrity, AppLocker and MsiInstaller events, and blocked files are listed. A device that is no
@@ -280,6 +281,7 @@ $script:Text = @{
             VerdictSetupComplete = 'Setup is complete'
             VerdictDeviceComplete = 'Device setup is complete'
             VerdictDeviceCompleteText = 'The device phase finished. Account setup runs when the user signs in, unless it is turned off in the Enrollment Status Page profile.'
+            VerdictNoAccountPhase = 'The account phase of the setup page did not run on this device, or Windows no longer has its status.'
             VerdictAt = '{0}: {1}'
             VerdictProfile = 'Profile: {0}.'
             VerdictRunningText = 'Nothing is wrong so far.'
@@ -1260,6 +1262,11 @@ function Get-Verdict {
         return New-VerdictObject -Tone 'warning' -FindingId $top.Id -Headline (Get-UiText 'VerdictYellow' $Language) -Message $text.Message -Steps $text.Steps
     }
 
+    if ($stage -eq 'devicecomplete' -and -not (Test-RecentProvisioning -Report $Report)) {
+        # Set up long ago: the account phase is not still to come, it was never shown or its status is gone.
+        $message = (Get-UiText 'VerdictGreenText' $Language) + ' ' + (Get-UiText 'VerdictNoAccountPhase' $Language)
+        return New-VerdictObject -Tone 'ok' -FindingId '' -Headline (Get-UiText 'VerdictGreen' $Language) -Message $message
+    }
     if ($stage -eq 'devicecomplete') {
         return New-VerdictObject -Tone 'ok' -FindingId '' -Headline (Get-UiText 'VerdictDeviceComplete' $Language) -Message (Get-UiText 'VerdictDeviceCompleteText' $Language)
     }
@@ -5066,7 +5073,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.7.1'
+$ScriptVersion = '1.7.2'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
