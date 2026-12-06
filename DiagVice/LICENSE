@@ -1,0 +1,75 @@
+Vice Tools License 1.0
+
+Copyright (c) 2026 Daniel L. Baldissera. All rights reserved.
+
+This license covers the Vice tools LogVice, TrackVice, PxeVice,
+NotifyVice, PackVice and DiagVice, including their source code, programs,
+installers, scripts, documentation and images (together "the Software").
+
+1. Use
+
+   You may download, install and use the Software free of charge, for
+   yourself, inside your organization, and when you work for your
+   customers. You may deploy the official releases to the devices you
+   manage, for example with Intune, Configuration Manager or Group Policy.
+
+2. What you may not do
+
+   Unless Daniel L. Baldissera has given you written permission (an email
+   from the address at the end of this license counts), you may not:
+
+   a. copy, change, translate or build on the source code, in whole or in
+      part, or use it to make another product;
+   b. share, publish, sell, rent or host the Software or the source code
+      for others outside the uses in section 1;
+   c. remove or change copyright notices, this license or the name of the
+      author.
+
+   Package managers and download sites may point to the official releases
+   on GitHub, but may not host changed copies.
+
+3. Names
+
+   This license does not give you the right to use the names LogVice,
+   TrackVice, PolicyVice, PxeVice, NotifyVice, PackVice, DiagVice or
+   "Vice tools", or their logos, for anything other than referring to the
+   Software.
+
+4. Source code
+
+   The source code may be public so that you can read it and see what the
+   Software does. Being able to read it does not give you more rights than
+   this license. Nothing in this license limits rights that the law gives
+   you and that cannot be waived.
+
+5. Earlier versions and parts from others
+
+   Versions released before this license was added to a product keep the
+   license they were released with. Parts that come from others keep their
+   own licenses, as named in the product's NOTICE file or source.
+
+6. No warranty
+
+   The Software is provided "as is", without warranty of any kind, express
+   or implied, including fitness for a particular purpose. You use it at
+   your own risk.
+
+7. Liability
+
+   To the extent the law allows, Daniel L. Baldissera is not liable for
+   any damage, loss of data or loss of income that comes from using or
+   being unable to use the Software.
+
+8. End of the license
+
+   If you break this license, your rights under it end. Copies made under
+   section 1 must then be removed.
+
+9. Law
+
+   This license is governed by Danish law.
+
+For other uses, permissions or questions, contact Daniel L. Baldissera:
+
+  Email:  dbal.itx@gmail.com
+  GitHub: https://github.com/Baldissera88

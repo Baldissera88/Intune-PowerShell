@@ -12,7 +12,7 @@
 
 .TAGS Intune Autopilot Diagnostics ESP Enrollment Windows
 
-.LICENSEURI
+.LICENSEURI https://github.com/Baldissera88/Intune-PowerShell/blob/main/DiagVice/LICENSE
 
 .PROJECTURI https://github.com/Baldissera88/Intune-PowerShell
 
@@ -46,10 +46,10 @@
       right, details folding out below) with the Vice colours. No tabs. Log collection, USB copy and
       upload run in a second runspace, so the window no longer freezes while they work.
 1.4.0 New window in the style of the other Vice tools: stat cards, tabs (Overview, Findings, Checks, Log),
-      English only: the other four languages were removed to keep the script small.
       three themes (Vice, Light, Dark; -Theme) and language and theme menus in the header.
       The checks run in a second runspace so the window stays responsive, and the endpoint test
       connects to all targets at the same time.
+      English only: the other four languages were removed to keep the script small.
 1.3.1 Finds a failed Enrollment Status Page from the category state, lists earlier failed MDM
       enrollment attempts, flags a stale ESP failure on a device that has since enrolled, and
       reads IME logs that are in use so app names are resolved.
