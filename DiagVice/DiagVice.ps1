@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.7.3
+.VERSION 1.7.4
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,8 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.7.4 After a failed setup the account phase is shown as blocked, not waiting. Tables in the HTML report wrap
+      instead of scrolling sideways.
 1.7.3 Pre-provisioning (technician flow) is recognised and shown as the deployment mode instead of "Self-deploying".
       New table "TPM attestation" (TPM maker, model and firmware, EK certificate, last attestation, errors, known
       issue) and, when setup stops at "Securing your hardware", a live attestation test with certreq
@@ -2345,6 +2347,8 @@ function Get-SetupProgress {
     elseif ($dpDone -and $dsDone -and $AccountSkipped) { $stage = 'complete' }
     elseif ($dpDone -and $dsDone -and $acc.State -ne 'running') { $stage = 'devicecomplete' }
     elseif ($anyRunning -or $anyDone) { $stage = 'running' }
+    # After a failure the account phase is not coming, so it is blocked like the steps behind the failed one.
+    if ($stage -eq 'failed' -and ($acc.State -eq 'pending' -or $acc.State -eq 'unknown')) { $acc.State = 'blocked' }
     return [pscustomobject]@{ Stage = $stage; Groups = $groups.ToArray() }
 }
 
@@ -5580,7 +5584,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.7.3'
+$ScriptVersion = '1.7.4'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
@@ -5958,7 +5962,7 @@ if ($runInThread) {
             if ($key -eq 'Findings') { $data = ConvertTo-FindingTable -Rows $data }
             $body += ConvertTo-HtmlSection -Title $titles[$key] -Data $data
         }
-        $style = 'body{font-family:Segoe UI,Arial,sans-serif;font-size:13px;margin:24px}h2{margin-top:28px;border-bottom:1px solid #ccc}table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:3px 8px;text-align:left;vertical-align:top}th{background:#f3f3f3}'
+        $style = 'body{font-family:Segoe UI,Arial,sans-serif;font-size:13px;margin:24px}h2{margin-top:28px;border-bottom:1px solid #ccc}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #ddd;padding:3px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#f3f3f3}'
         $style += '.verdict{border-left:6px solid #107c10;padding:6px 14px;margin:12px 0;background:#f7f7f7}.verdict h2{margin:4px 0;border:0}.verdict.bad{border-color:#b22222}.verdict.warn{border-color:#ff8c00}.verdict.neutral{border-color:#888}.verdict.active{border-color:#0067b8}'
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>DiagVice</title><style>$style</style></head><body>$body</body></html>" |
             Out-File -FilePath $htmlPath -Encoding utf8
