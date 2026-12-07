@@ -1,6 +1,6 @@
 # DiagVice guide for supporters
 
-DiagVice checks a Windows device that is stuck or failing in Autopilot or Intune enrollment and tells you in plain words what is wrong and what to do next. It only reads from the device. It changes nothing.
+DiagVice checks a Windows device that is stuck or failing in Autopilot or Intune enrollment and tells you in plain words what is wrong and what to do next. It only reads from the device, unless you start it with `-TestAttestation` (see "When setup stops at Securing your hardware" below).
 
 ## Start it
 
@@ -38,6 +38,18 @@ The verdict is one of these:
 Grey cards are not problems: **Waiting for sign-in** means the profile is downloaded and the user has not signed in yet, **No Autopilot profile** means the device is not registered in Autopilot (or its registration was removed), so Windows shows its standard sign-in page, and **This device is not managed** means there is nothing to diagnose. Error codes found in the event logs are only notes in the list and never decide the verdict by themselves. When setup failed on a device provisioned in the last 48 hours, the sentence also mentions network errors found there.
 
 When setup stops at "Preparing your device for mobile management", DiagVice now says whether the Intune Management Extension failed to install, and how often and with which error. The log package then contains the installer log of the extension and the Code Integrity, AppLocker and installer events, so second-line support can see why. The package can contain file paths from blocked-file events.
+
+## When setup stops at "Securing your hardware"
+
+"Securing your hardware" is the first step of Device preparation. In this step the device proves to Intune that its TPM, the security chip, is genuine. This is called TPM attestation. Only two kinds of setup need it: self-deploying mode, and pre-provisioning (the technician flow that starts when you press the Windows key five times). A normal user-driven setup does not use it.
+
+The Deployment list shows which one the device uses: "User-driven", "Self-deploying" or "User-driven with pre-provisioning (technician flow)", and whether TPM attestation is needed. When this step fails, the verdict says that the step is TPM attestation, names the TPM (maker, model and firmware) and shows what the logs say. When the last logged attestation succeeded but was slow (for example attempt 5 of 10 after 520 seconds), the verdict says the TPM is slow rather than broken. When nothing was logged for the current attempt, the setup page is showing a failure saved from the earlier attempt, so a restart is not enough: reset the device. The table "TPM attestation" under All details has the details. Some recent ST Micro and Nuvoton TPMs are named in Microsoft's known issue about attestation failures; the verdict says so when the maker matches, and then asks you to ask the manufacturer for a firmware update.
+
+DiagVice only reads from the device unless you start it with `-TestAttestation`. With that switch, when this step has failed, the device is not enrolled and the tool runs as administrator, it also tests the attestation once. The test asks Microsoft's attestation service for an attestation identity certificate, so it creates or renews that certificate, it needs internet access and it takes up to 5 minutes. "Run again" repeats the test. The verdict says whether the test passed or failed. Without the switch, the table says "Not run" and how to start it.
+
+What to do: follow "Do this now". Reset the device (a restart is not enough, because the saved failure comes back). With pre-provisioning on a user-driven profile, the fastest way is then to let the user sign in on the normal sign-in page, because that path needs no TPM attestation. To keep using pre-provisioning or self-deploying, install the newest BIOS and TPM firmware from the manufacturer, reset and try again. Send the logs to second-line support if it fails again.
+
+During pre-provisioning and self-deploying nobody signs in, so "Waiting for sign-in" is not shown there, and not once the setup page has started either.
 
 **Show details** unfolds the part for second-line support below the buttons:
 

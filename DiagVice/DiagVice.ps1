@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.7.2
+.VERSION 1.7.3
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,11 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.7.3 Pre-provisioning (technician flow) is recognised and shown as the deployment mode instead of "Self-deploying".
+      New table "TPM attestation" (TPM maker, model and firmware, EK certificate, last attestation, errors, known
+      issue) and, when setup stops at "Securing your hardware", a live attestation test with certreq
+      (only with -TestAttestation). "Waiting for sign-in" is no longer reported during pre-provisioning or once the
+      setup page has started.
 1.7.2 The account phase is shown as skipped when the Enrollment Status Page profile turns it off, and a device
       that was set up long ago is no longer told that account setup is still to come.
 1.7.1 Explains a failed Intune Management Extension install (installer attempts, installer log summary) at the
@@ -94,6 +99,13 @@
 .PARAMETER SkipNetwork
     Skip endpoint, TLS and time checks.
 
+.PARAMETER TestAttestation
+    Run a TPM attestation test. DiagVice only reads from the device unless this switch is given. When setup stopped at
+    "Securing your hardware", the device is not enrolled and DiagVice runs elevated outside the window, it runs
+    certreq.exe -enrollaik -config "" once, for at most 5 minutes. That asks Microsoft's attestation service for an
+    attestation identity certificate and creates or renews it, so the device needs internet access. The result is
+    shown in the table "TPM attestation". "Run again" repeats the test.
+
 .PARAMETER Collect
     Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip. With -SharePath
     or -UploadUrl the zip is also copied to the share or uploaded.
@@ -160,6 +172,7 @@ param(
     [int]$Days = 7,
     [int]$MaxEventsPerLog = 200,
     [switch]$SkipNetwork,
+    [switch]$TestAttestation,
     [switch]$Collect,
     [switch]$Console,
     [switch]$Gui,
@@ -212,6 +225,13 @@ $script:KnownErrors = @{
 $script:NetworkErrorCodes = @('0x80072ee7', '0x80072efd', '0x80072ee2', '0x80072f8f', '0xc000023c')
 $script:NetworkErrorMinCount = 10
 
+# The logs that tell about TPM attestation, and the first letters of the TPM manufacturer ids (ST Micro, Nuvoton)
+# that Microsoft lists with attestation failures (Autopilot known issues).
+$script:AttestationLog = 'Microsoft-Windows-ModernDeployment-Diagnostics-Provider/Autopilot'
+$script:ManagementLog = 'Microsoft-Windows-ModernDeployment-Diagnostics-Provider/ManagementService'
+$script:TpmKnownIssueVendors = @('STM', 'NTC')
+$script:AttestationTestSeconds = 300
+
 $script:ImeAgentName = 'Intune Management Extension'
 $script:ImeProductCode = '{6d5a67d6-ecdc-4073-86db-5ef1c67b4213}'
 
@@ -229,6 +249,7 @@ $script:FindingPriority = @{
     'Tpm.NoEkCert'                   = 24
     'Tpm.NotPresent'                 = 26
     'Tpm.NotReady'                   = 28
+    'Tpm.AttestationFailed'          = 29
     'Autopilot.NoProfile'            = 30
     'Autopilot.Disabled'             = 32
     'Hybrid.NotDomainJoined'         = 40
@@ -315,6 +336,52 @@ $script:Text = @{
             VerdictProviderStep = 'At this step the setup page waits for the Intune Management Extension to be installed.'
             ImeFailedAttempts = 'The Intune Management Extension could not be installed. Its installer failed {0} time(s) with {1}.'
             ImeFailedDownload = 'The Intune Management Extension could not be downloaded or installed ({0}, {1}).'
+            ScenarioUserDriven = 'User-driven'
+            ScenarioSelfDeploying = 'Self-deploying'
+            ScenarioPreProvisioning = 'User-driven with pre-provisioning (technician flow)'
+            ScenarioPhrasePreProvisioning = 'pre-provisioning'
+            ScenarioPhraseSelfDeploying = 'self-deploying mode'
+            FactsAttestationNeeded = 'Needed'
+            FactsAttestationNotNeeded = 'Not needed'
+            AttestationNeededYes = 'Yes: {0}'
+            AttestationNeededNo = 'No (user-driven without pre-provisioning)'
+            AttestationEk = 'Present ({0} in the TPM, {1} additional)'
+            AttestationEkMissing = 'Missing'
+            AttestationAikSeen = 'Last seen {0}'
+            AttestationAttempt = 'Attempt {0} of {1} at {2}'
+            AttestationTook = 'Took {0} s at {1}'
+            AttestationConfirmed = 'Identity confirmed at {0}'
+            AttestationEventText = '{0} at {1}'
+            AttestationOlder = 'This is older than the current attempt: no attestation was logged since {0}.'
+            AttestationNoneSince = 'No attestation was logged since {0}.'
+            AttestationNoneAtAll = 'No attestation events in the logs.'
+            AttestationTestNotRequested = 'Not run. Start DiagVice with -TestAttestation to test it (takes up to {0} minutes).'
+            AttestationTestNotRun = 'Not run: {0}'
+            AttestationTestRan = '{0} (ran as {1})'
+            AttestationTestMissing = '{0} was not found'
+            AttestationReasonEnrolled = 'the device is already enrolled'
+            AttestationReasonElevation = 'DiagVice is not running as administrator'
+            AttestationReasonWindow = 'the test does not run on the thread of the window'
+            AttestationTestTimeout = 'Did not finish in {0} s'
+            AttestationTestSentencePassed = 'The attestation test passed now.'
+            AttestationTestSentenceFailed = 'The attestation test failed: {0}.'
+            AttestationTestSentenceTimeout = 'The attestation test did not finish in {0} s.'
+            AttestationFailedTimeout = 'TPM attestation did not finish before the setup page gave up.'
+            AttestationFailedText = 'TPM attestation failed.'
+            AttestationFailedTpm = 'TPM: {0}.'
+            AttestationSlow = 'The last logged attestation succeeded on attempt {0} of {1} after {2} s ({3}), so this TPM is slow rather than broken.'
+            AttestationNothingNew = 'Nothing was logged for the current attempt (since {0}): the setup page is showing the failure saved from the earlier attempt.'
+            AttestationStepReset = 'Reset the device (do not just restart: the saved failure comes back).'
+            AttestationStepPre2 = 'Fastest way forward: after the reset let the user sign in on the normal sign-in page. The profile is user-driven, so that path needs no TPM attestation.'
+            AttestationStepPre3 = 'To keep using pre-provisioning: install the newest BIOS and TPM firmware from the manufacturer, reset and try again.'
+            AttestationStepSelf2 = 'Install the newest BIOS and TPM firmware from the manufacturer, then try again.'
+            AttestationStepSend = 'Send the logs to second-line support if it fails again.'
+            AttestationStepKnown = 'Second line: ask the manufacturer about a TPM firmware update and include the TPM line above.'
+            TpmKnownIssue = 'The TPM maker is named in Microsoft''s known issue about some recent ST Micro and Nuvoton TPMs failing attestation. Ask the device manufacturer for a firmware update.'
+            VerdictTpmStep = 'This step is TPM attestation, which {0} needs before the device can join.'
+            VerdictStarting = 'Setup is starting'
+            VerdictStartingText = 'The device has an Autopilot profile but has not joined yet, and the setup page has not reported any progress.'
+            VerdictStartingStep = 'Wait a few minutes and press Run again.'
             NotAssignedChecked = ' Last check with the Autopilot service: {0}.'
             NotAssignedLeftovers = ' Values from an earlier registration are still stored on the device and are ignored.'
             ProfileNone = 'None assigned'
@@ -350,6 +417,7 @@ $script:Text = @{
             StepEndpoints = 'Endpoints and TLS'
             StepMisc = 'BitLocker and delivery'
             StepEvents = 'Event logs'
+            StepAttestation = 'TPM attestation'
             BtnCopy = 'Copy to ticket'
             BtnSendLogs = 'Send logs'
             BtnSendConfirm = 'Send'
@@ -488,6 +556,10 @@ $script:Text = @{
                     'Run the check again after a few minutes.'
                     'If it still fails, send the report to second-line support.'
                 )
+            }
+            'Tpm.AttestationFailed' = @{
+                Message = '{4}'
+                Steps   = @('{5}', '{6}', '{7}', '{8}', '{9}')
             }
             'Autopilot.NoProfile' = @{
                 Message = 'No Autopilot profile was found on the device.'
@@ -852,11 +924,12 @@ function Get-FindingText {
     $values = @($Finding.Values)
     $message = [string]$entry.Message
     try { $message = ([string]$entry.Message -f $values).Trim() } catch { }
+    # A step that is empty after formatting (a Values slot that is not used) is left out.
     $stepList = New-Object System.Collections.Generic.List[string]
     foreach ($template in @($entry.Steps)) {
         $text = [string]$template
         try { $text = ([string]$template -f $values).Trim() } catch { }
-        $stepList.Add($text)
+        if ($text) { $stepList.Add($text) }
     }
     return [pscustomobject]@{ Message = $message; Steps = $stepList.ToArray() }
 }
@@ -1103,6 +1176,23 @@ function Get-ImeEvidence {
     return ((Get-UiText 'VerdictImeFailedDownload' $Language) -f $values[2], $values[3])
 }
 
+# The verdict when the step "Securing your hardware" failed: why the step matters in this deployment, the text of
+# Tpm.AttestationFailed (history, TPM, test, known issue), the messages of Tpm.NoAttestation and Tpm.SpecVersion when they
+# exist, and the steps of Tpm.AttestationFailed. $Message names the group and the step.
+function Get-TpmSetupVerdict {
+    param([string]$Message, $Finding, $Findings, $Report, [string]$Language = $script:Lang)
+    $scenario = Get-DeploymentScenario -Autopilot (Get-ReportPart $Report 'AutopilotProfile') -Language $Language
+    $text = Get-FindingText -Finding $Finding -Language $Language
+    $sentences = @($Message)
+    if ($scenario.UsesAttestation) { $sentences += (Get-UiText 'VerdictTpmStep' $Language) -f (Get-UiText ('ScenarioPhrase' + $scenario.Key) $Language) }
+    $sentences += $text.Message
+    foreach ($id in 'Tpm.NoAttestation', 'Tpm.SpecVersion') {
+        $other = @($Findings | Where-Object { $null -ne $_ -and $_.Id -eq $id }) | Select-Object -First 1
+        if ($other) { $sentences += (Get-FindingText -Finding $other -Language $Language).Message }
+    }
+    return New-VerdictObject -Tone 'error' -FindingId $Finding.Id -Headline (Get-UiText 'VerdictSetupFailed' $Language) -Message ($sentences -join ' ') -Steps $text.Steps
+}
+
 # The verdict for a failed Enrollment Status Page. Says which parts failed, what the tracked apps were doing,
 # and adds the network errors in the event logs and a failed platform script when there are any.
 function Get-FailedSetupVerdict {
@@ -1136,6 +1226,12 @@ function Get-FailedSetupVerdict {
         $reason = [string]$Group.StatusText
         if (-not $reason) { $reason = Get-StateWord 'failed' $Language }
         $message = ((Get-UiText 'VerdictAt' $Language) -f $Group.Name, $reason) + '.'
+    }
+
+    # Securing your hardware is TPM attestation; it gets its own explanation.
+    if ($failedStep -and ([string]$failedStep.Key) -like '*TpmAttestationSubcategory') {
+        $tpmFinding = $ErrorFindings | Where-Object { $_.Id -eq 'Tpm.AttestationFailed' } | Select-Object -First 1
+        if ($tpmFinding) { return Get-TpmSetupVerdict -Message $message -Finding $tpmFinding -Findings $ErrorFindings -Report $Report -Language $Language }
     }
 
     # The page waits for the agent at the provider step and for the Sidecar policy provider.
@@ -1207,6 +1303,9 @@ function Get-Verdict {
     $notYet = @()
     if ($list | Where-Object { $_.Id -eq 'Mdm.WaitingForSignIn' }) { $notYet += 'Hybrid.NotDomainJoined' }
     if ($stage -eq 'running') { $notYet += 'Mdm.NotEnrolled', 'Hybrid.NotDomainJoined' }
+    # Before the setup page has started, pre-provisioning and self-deploying do not wait for a sign-in, but the device is not domain joined yet either.
+    $scenario = Get-DeploymentScenario -Autopilot (Get-ReportPart $Report 'AutopilotProfile') -Language $Language
+    if ($stage -eq 'notstarted' -and $scenario.Key -ne 'UserDriven') { $notYet += 'Hybrid.NotDomainJoined' }
     $errors = @($errors | Where-Object { $notYet -notcontains $_.Id })
     $profileName = Get-DeploymentValue (Get-ReportPart $Report 'Deployment') 'Autopilot profile'
     $profileText = ''
@@ -1229,6 +1328,13 @@ function Get-Verdict {
         $top = $errors[0]
         $text = Get-FindingText -Finding $top -Language $Language
         return New-VerdictObject -Tone 'error' -FindingId $top.Id -Headline (Get-UiText 'VerdictRed' $Language) -Message $text.Message -Steps $text.Steps
+    }
+
+    # Pre-provisioning or self-deploying, not joined, and the setup page has not reported anything yet: not a green result.
+    $joinState = Get-ReportPart $Report 'JoinState'
+    $notJoined = ((Get-DeviceValue $joinState 'AzureAdJoined') -eq 'NO' -and (Get-DeviceValue $joinState 'DomainJoined') -eq 'NO')
+    if ($notJoined -and $stage -eq 'notstarted' -and $scenario.Key -ne 'UserDriven' -and -not (Get-IntuneEnrollment (Get-ReportPart $Report 'MdmEnrollment'))) {
+        return New-VerdictObject -Tone 'neutral' -FindingId '' -Headline (Get-UiText 'VerdictStarting' $Language) -Message (Get-UiText 'VerdictStartingText' $Language) -Steps ([string[]]@(Get-UiText 'VerdictStartingStep' $Language))
     }
 
     $waiting = $list | Where-Object { $_.Id -eq 'Mdm.WaitingForSignIn' } | Select-Object -First 1
@@ -1316,6 +1422,9 @@ function Get-TicketText {
         $value = Get-DeploymentValue $deployment $name
         if ($value) { $lines.Add(('{0}: {1}' -f $name, $value)) }
     }
+    $scenario = Get-DeploymentScenario -Autopilot (Get-ReportPart $Report 'AutopilotProfile') -Language $Language
+    $tpmLine = Get-DeviceValue (Get-ReportPart $Report 'TpmAttestation') 'TPM'
+    if ($tpmLine -and ($scenario.UsesAttestation -or $null -ne (Get-TpmFailedStep -Progress $Progress))) { $lines.Add(('TPM: {0}' -f $tpmLine)) }
     $lines.Add('')
     $lines.Add($verdict.Headline)
     $lines.Add($verdict.Message)
@@ -1519,8 +1628,8 @@ function Get-DeviceInfo {
         $info['OS'] = $os.Caption
         $info['OSBuild'] = '{0}.{1}' -f $os.Version, (Get-RegValue $cv 'UBR')
         $info['DisplayVersion'] = Get-RegValue $cv 'DisplayVersion'
-        $info['InstallDate'] = $os.InstallDate.ToString('yyyy-MM-dd HH:mm:ss')
-        $info['LastBoot'] = $os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm:ss')
+        $info['InstallDate'] = $os.InstallDate.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        $info['LastBoot'] = $os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     }
     catch { }
     try { $info['SecureBoot'] = Confirm-SecureBootUEFI -ErrorAction Stop } catch { $info['SecureBoot'] = 'Unknown (not UEFI or not elevated)' }
@@ -1603,6 +1712,329 @@ function Get-TpmInfo {
     return $info
 }
 
+# A value of the TPM table without the padding characters the firmware leaves in it.
+function Get-TpmValue {
+    param($Tpm, [string]$Name)
+    return ((Get-DeviceValue $Tpm $Name) -replace '\x00', '').Trim()
+}
+
+# One line about the TPM: maker and model, firmware and version. Empty when the TPM table has none of it.
+function Get-TpmLine {
+    param($Tpm)
+    $maker = Get-TpmValue $Tpm 'tpmtool.TPM Manufacturer Full Name'
+    if (-not $maker) { $maker = Get-TpmValue $Tpm 'Manufacturer' }
+    $model = Get-TpmValue $Tpm 'tpmtool.TPM Vendor Id'
+    $firmware = Get-TpmValue $Tpm 'ManufacturerVersion'
+    if (-not $firmware) { $firmware = Get-TpmValue $Tpm 'tpmtool.TPM Manufacturer Version' }
+    $version = Get-TpmValue $Tpm 'tpmtool.TPM Version'
+    $spec = Get-TpmValue $Tpm 'tpmtool.TPM Spec Version'
+    $specParts = (Get-TpmValue $Tpm 'SpecVersion').Split(',')
+    if (-not $version) { $version = $specParts[0].Trim() }
+    if (-not $spec -and $specParts.Count -gt 2) { $spec = $specParts[2].Trim() }
+    $parts = New-Object System.Collections.Generic.List[string]
+    $name = ('{0} {1}' -f $maker, $model).Trim()
+    if ($name) { $parts.Add($name) }
+    if ($firmware) { $parts.Add(('firmware {0}' -f $firmware)) }
+    if ($version) {
+        $versionText = 'TPM {0}' -f $version
+        if ($spec) { $versionText = '{0} (spec {1})' -f $versionText, $spec }
+        $parts.Add($versionText)
+    }
+    return ($parts -join ', ')
+}
+
+# The step "Securing your hardware" (TPM attestation) of the Enrollment Status Page when it has failed, or $null.
+function Get-TpmFailedStep {
+    param($Progress)
+    foreach ($group in @($Progress.Groups)) {
+        foreach ($step in @($group.Steps)) {
+            if ($null -ne $step -and ([string]$step.Key) -like '*.TpmAttestationSubcategory' -and $step.State -eq 'failed') { return $step }
+        }
+    }
+    return $null
+}
+
+# The numbers of an event: its data fields, or else the numbers in its message.
+function Get-EventNumber {
+    param($Entry)
+    $numbers = New-Object System.Collections.Generic.List[double]
+    foreach ($property in @($Entry.Properties)) {
+        $number = 0.0
+        if ([double]::TryParse([string]$property.Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { $numbers.Add($number) }
+    }
+    if ($numbers.Count -eq 0) {
+        foreach ($match in [regex]::Matches([string]$Entry.Message, '\d+')) { $numbers.Add([double]$match.Value) }
+    }
+    return $numbers.ToArray()
+}
+
+# The start of the current attempt: the time of the technician flow when it is known, else the last start of Windows.
+# [datetime]::MinValue when neither is known.
+function Get-CurrentAttemptTime {
+    param($Autopilot, $Device)
+    $text = ''
+    if ($null -ne $Autopilot -and $Autopilot.Contains('Derived.TechnicianFlow')) { $text = [string]$Autopilot['Derived.TechnicianFlow'] }
+    if (-not $text) { $text = Get-DeviceValue $Device 'LastBoot' }
+    $time = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact($text, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$time)) { return [datetime]::MinValue }
+    return $time
+}
+
+# The newest TPM attestation cycle in the Autopilot log: the newest event 177 (attempt n of m), the newest event 157
+# (duration in microseconds) at or after it, and an event 169 (identity confirmed) within 5 seconds of that 157. Events 253
+# and 191 only say that the AIK certificate was handled. $Current is the start of the current attempt: when the cycle is
+# older than that, or there is none, the setup page shows a failure saved from an earlier attempt.
+function Get-AttestationHistory {
+    param([datetime]$Since, [datetime]$Current = [datetime]::MinValue)
+    $entries = @()
+    try { $entries = @(Get-WinEvent -FilterHashtable @{ LogName = $script:AttestationLog; Id = 157, 169, 177, 191, 253; StartTime = $Since } -MaxEvents 300 -ErrorAction Stop) } catch { }
+    $start = $entries | Where-Object { $_.Id -eq 177 } | Select-Object -First 1
+    $took = $null
+    $confirm = $null
+    if ($start) { $took = $entries | Where-Object { $_.Id -eq 157 -and $_.TimeCreated -ge $start.TimeCreated } | Select-Object -First 1 }
+    if ($took) { $confirm = $entries | Where-Object { $_.Id -eq 169 -and [math]::Abs(($_.TimeCreated - $took.TimeCreated).TotalSeconds) -le 5 } | Select-Object -First 1 }
+    $attempt = 0
+    $attemptMax = 0
+    $seconds = 0
+    $parts = New-Object System.Collections.Generic.List[string]
+    if ($start) {
+        $numbers = @(Get-EventNumber $start)
+        if ($numbers.Count -ge 2) {
+            $attempt = [int]$numbers[0]
+            $attemptMax = [int]$numbers[1]
+            $parts.Add(((Get-UiText 'AttestationAttempt') -f $attempt, $attemptMax, (Get-EventTimeText $start)))
+        }
+        else { $parts.Add(((Get-UiText 'AttestationEventText') -f (Get-ShortText ([string]$start.Message) 120), (Get-EventTimeText $start))) }
+    }
+    if ($took) {
+        $numbers = @(Get-EventNumber $took)
+        if ($numbers.Count -ge 1) {
+            $seconds = [int][math]::Round($numbers[0] / 1000000)
+            $parts.Add(((Get-UiText 'AttestationTook') -f $seconds, (Get-EventTimeText $took)))
+        }
+        else { $parts.Add(((Get-UiText 'AttestationEventText') -f (Get-ShortText ([string]$took.Message) 120), (Get-EventTimeText $took))) }
+    }
+    if ($confirm) { $parts.Add(((Get-UiText 'AttestationConfirmed') -f (Get-EventTimeText $confirm))) }
+    $newest = [datetime]::MinValue
+    foreach ($entry in @($start, $took, $confirm)) {
+        if ($null -ne $entry -and $entry.TimeCreated -gt $newest) { $newest = $entry.TimeCreated }
+    }
+    $currentKnown = ($Current -gt [datetime]::MinValue)
+    $currentText = ''
+    if ($currentKnown) { $currentText = $Current.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+    $older = ($currentKnown -and $parts.Count -gt 0 -and $newest -lt $Current)
+    if ($parts.Count -eq 0) {
+        if ($currentKnown) { $last = (Get-UiText 'AttestationNoneSince') -f $currentText }
+        else { $last = Get-UiText 'AttestationNoneAtAll' }
+    }
+    else {
+        $last = ($parts -join '. ') + '.'
+        if ($older) { $last = $last + ' ' + ((Get-UiText 'AttestationOlder') -f $currentText) }
+    }
+    $aik = ''
+    $aikEntry = $entries | Where-Object { $_.Id -eq 253 -or $_.Id -eq 191 } | Select-Object -First 1
+    if ($aikEntry) { $aik = (Get-UiText 'AttestationAikSeen') -f (Get-EventTimeText $aikEntry) }
+    $tookTime = ''
+    if ($took) { $tookTime = $took.TimeCreated.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+    return [pscustomobject]@{
+        Last            = $last
+        Aik             = $aik
+        OlderThanCurrent = $older
+        NothingNew      = ($older -or ($parts.Count -eq 0 -and $currentKnown))
+        Succeeded       = ($null -ne $took -and $null -ne $confirm -and $attempt -gt 0 -and $seconds -gt 0)
+        Seconds         = $seconds
+        Attempt         = $attempt
+        AttemptMax      = $attemptMax
+        TookTime        = $tookTime
+        CurrentText     = $currentText
+    }
+}
+
+# The newest five errors and warnings about the TPM, attestation, AIK or EK in the Autopilot and management service logs,
+# as lines of time, event id, text and resolved error code. The management service writes event 1005 with HRESULT
+# 0x8007029c from tpmoperations.cpp whenever Windows loads its device key; that one is harmless and left out before the
+# newest five are taken.
+function Get-AttestationErrors {
+    param([datetime]$Since)
+    $found = New-Object System.Collections.Generic.List[object]
+    foreach ($log in $script:AttestationLog, $script:ManagementLog) {
+        try {
+            foreach ($entry in @(Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2, 3; StartTime = $Since } -MaxEvents 1000 -ErrorAction Stop)) {
+                $text = Get-EventText $entry
+                if ($text -notmatch '(?i)\bTPM|attestation|\bAIK\b|\bEK\b') { continue }
+                if ($entry.Id -eq 1005 -and $text -match '0x8007029c' -and $text -match 'tpmoperations\.cpp') { continue }
+                $found.Add($entry)
+            }
+        }
+        catch { }
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in @($found | Sort-Object TimeCreated -Descending | Select-Object -First 5)) {
+        $text = Get-EventText $entry
+        $shown = [string]$entry.Message
+        if (-not $shown.Trim()) { $shown = $text }
+        $line = '{0}, event {1}: {2}' -f (Get-EventTimeText $entry), $entry.Id, (Get-ShortText $shown 200)
+        if ($text -match '0x[0-9a-fA-F]{8}') { $line = '{0} Error code: {1}' -f $line, (Resolve-ErrorCode $matches[0]) }
+        $lines.Add($line)
+    }
+    return $lines.ToArray()
+}
+
+# Runs certreq.exe -enrollaik -config "", the enrollment that Windows itself performs for TPM attestation, once and for
+# at most $script:AttestationTestSeconds seconds. Never throws. Returns State (Passed, Failed, Timeout or NotRun), Text
+# (for the table), Detail (the error code or a line of text) and the last lines of output.
+function Invoke-AttestationTest {
+    $limit = [int]$script:AttestationTestSeconds
+    $result = [pscustomobject]@{ State = 'NotRun'; Text = ''; Detail = ''; Output = @() }
+    $process = $null
+    $outTask = $null
+    $errTask = $null
+    try {
+        # A 32-bit process on 64-bit Windows would be redirected to the 32-bit certreq.exe.
+        $directory = [Environment]::SystemDirectory
+        if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { $directory = Join-Path $env:windir 'Sysnative' }
+        $path = Join-Path $directory 'certreq.exe'
+        if (-not (Test-Path -LiteralPath $path)) {
+            $result.Text = (Get-UiText 'AttestationTestMissing') -f $path
+            return $result
+        }
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $path
+        $startInfo.WorkingDirectory = $directory
+        $startInfo.Arguments = '-enrollaik -config ""'
+        $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardInput = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $startInfo.CreateNoWindow = $true
+        try {
+            $oem = [System.Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+            $startInfo.StandardOutputEncoding = $oem
+            $startInfo.StandardErrorEncoding = $oem
+        }
+        catch { }
+        $process = [System.Diagnostics.Process]::Start($startInfo)
+        # certreq must never wait for a key press.
+        $process.StandardInput.Close()
+        $outTask = $process.StandardOutput.ReadToEndAsync()
+        $errTask = $process.StandardError.ReadToEndAsync()
+        if ($process.WaitForExit($limit * 1000)) {
+            $text = ''
+            if ($outTask.Wait(5000)) { $text = [string]$outTask.Result }
+            if ($errTask.Wait(5000)) { $text = $text + "`n" + [string]$errTask.Result }
+            $lines = @($text -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            $result.Output = @($lines | Select-Object -Last 6 | ForEach-Object { Get-ShortText $_ 200 })
+            $exitCode = $process.ExitCode
+            if ($exitCode -eq 0) {
+                $result.State = 'Passed'
+                $result.Text = 'Passed'
+            }
+            else {
+                $codeLine = [string]($lines | Where-Object { $_ -match '0x[0-9a-fA-F]{8}' } | Select-Object -First 1)
+                if ($codeLine -match '0x[0-9a-fA-F]{8}') { $code = Resolve-ErrorCode $matches[0] }
+                else { $code = Resolve-ErrorCode $exitCode }
+                $line = $codeLine
+                if (-not $line -and $lines.Count -gt 0) { $line = $lines[$lines.Count - 1] }
+                $line = Get-ShortText $line 200
+                $result.State = 'Failed'
+                $result.Detail = $code
+                if (-not $result.Detail) { $result.Detail = $line }
+                $result.Text = 'Failed: ' + ((@($code, $line) | Where-Object { $_ }) -join '. ')
+            }
+        }
+        else {
+            try { $process.Kill() } catch { }
+            [void]$process.WaitForExit(5000)
+            $result.State = 'Timeout'
+            $result.Text = (Get-UiText 'AttestationTestTimeout') -f $limit
+        }
+    }
+    catch {
+        $result.State = 'NotRun'
+        $result.Text = Get-ShortText $_.Exception.Message 200
+    }
+    finally {
+        if ($null -ne $outTask -and $outTask.IsCompleted) { try { $outTask.Dispose(); $process.StandardOutput.Dispose() } catch { } }
+        if ($null -ne $errTask -and $errTask.IsCompleted) { try { $errTask.Dispose(); $process.StandardError.Dispose() } catch { } }
+        if ($null -ne $process) { try { $process.Dispose() } catch { } }
+    }
+    return $result
+}
+
+# The table "TPM attestation": the TPM, whether this deployment needs attestation, what the logs say about the last
+# attestation cycle and its errors, and, only when the step "Securing your hardware" failed, a known problem with the TPM
+# model and the attestation test ($TestNote says why it did not run, $Test is its result when it ran).
+function Get-TpmAttestation {
+    param($Tpm, $Scenario, $History, [datetime]$Since, [bool]$StepFailed, [string]$TestNote = '', $Test = $null)
+    $rows = [ordered]@{}
+    $line = Get-TpmLine -Tpm $Tpm
+    if ($line) { $rows['TPM'] = $line }
+    if ($null -ne $Tpm -and $Tpm.Contains('EKManufacturerCerts')) {
+        $inTpm = [int](Get-DeviceValue $Tpm 'EKManufacturerCerts' '0')
+        $extra = [int](Get-DeviceValue $Tpm 'EKAdditionalCerts' '0')
+        if ($inTpm + $extra -gt 0) { $rows['EK certificate'] = (Get-UiText 'AttestationEk') -f $inTpm, $extra }
+        else { $rows['EK certificate'] = Get-UiText 'AttestationEkMissing' }
+    }
+    foreach ($pair in @(@('Ready for attestation', 'tpmtool.Ready For Attestation'), @('Capable of attestation', 'tpmtool.Is Capable For Attestation'))) {
+        $value = Get-TpmValue $Tpm $pair[1]
+        if ($value) { $rows[$pair[0]] = $value }
+    }
+    if ($Scenario.UsesAttestation) { $rows['Needed by this deployment'] = (Get-UiText 'AttestationNeededYes') -f $Scenario.Text }
+    else { $rows['Needed by this deployment'] = Get-UiText 'AttestationNeededNo' }
+    $rows['Last attestation'] = $History.Last
+    if ($History.Aik) { $rows['AIK events'] = $History.Aik }
+    $index = 1
+    foreach ($errorLine in @(Get-AttestationErrors -Since $Since)) {
+        $rows[('Attestation error {0}' -f $index)] = $errorLine
+        $index++
+    }
+    if ($StepFailed) {
+        $makerId = Get-TpmValue $Tpm 'Manufacturer'
+        if (-not $makerId) { $makerId = Get-TpmValue $Tpm 'tpmtool.TPM Manufacturer ID' }
+        foreach ($prefix in $script:TpmKnownIssueVendors) {
+            if ($makerId.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $rows['Known issue'] = Get-UiText 'TpmKnownIssue' }
+        }
+        if ($null -ne $Test) {
+            if ($Test.State -eq 'NotRun') { $rows['Attestation test'] = (Get-UiText 'AttestationTestNotRun') -f $Test.Text }
+            else { $rows['Attestation test'] = (Get-UiText 'AttestationTestRan') -f $Test.Text, [Environment]::UserName }
+            if (@($Test.Output).Count -gt 0) { $rows['Attestation test output'] = (@($Test.Output) -join "`r`n") }
+        }
+        elseif ($TestNote) { $rows['Attestation test'] = $TestNote }
+    }
+    return $rows
+}
+
+# Tpm.AttestationFailed: the step "Securing your hardware" failed on a device that is not enrolled. The sentence and the
+# steps are built here because they depend on the deployment and on the logs: the values are the TPM line, the deployment
+# mode, the test sentence, the known-issue flag, the message and five steps (an empty step is left out).
+function Add-AttestationFinding {
+    param($Attestation, $Scenario, $History, $Test, [bool]$TimedOut)
+    $tpmLine = Get-DeviceValue $Attestation 'TPM'
+    $known = [bool]$Attestation.Contains('Known issue')
+    $testSentence = ''
+    if ($null -ne $Test) {
+        if ($Test.State -eq 'Passed') { $testSentence = Get-UiText 'AttestationTestSentencePassed' }
+        elseif ($Test.State -eq 'Failed') { $testSentence = (Get-UiText 'AttestationTestSentenceFailed') -f $Test.Detail }
+        elseif ($Test.State -eq 'Timeout') { $testSentence = (Get-UiText 'AttestationTestSentenceTimeout') -f [int]$script:AttestationTestSeconds }
+    }
+    if ($TimedOut) { $sentences = @(Get-UiText 'AttestationFailedTimeout') }
+    else { $sentences = @(Get-UiText 'AttestationFailedText') }
+    if ($History.Succeeded) { $sentences += (Get-UiText 'AttestationSlow') -f $History.Attempt, $History.AttemptMax, $History.Seconds, $History.TookTime }
+    if ($History.NothingNew) { $sentences += (Get-UiText 'AttestationNothingNew') -f $History.CurrentText }
+    if ($tpmLine) { $sentences += (Get-UiText 'AttestationFailedTpm') -f $tpmLine }
+    if ($testSentence) { $sentences += $testSentence }
+    if ($known) { $sentences += Get-UiText 'TpmKnownIssue' }
+    if ($Scenario.Key -eq 'SelfDeploying') {
+        $steps = @((Get-UiText 'AttestationStepReset'), (Get-UiText 'AttestationStepSelf2'), (Get-UiText 'AttestationStepSend'))
+    }
+    else {
+        $steps = @((Get-UiText 'AttestationStepReset'), (Get-UiText 'AttestationStepPre2'), (Get-UiText 'AttestationStepPre3'), (Get-UiText 'AttestationStepSend'))
+    }
+    if ($known) { $steps += Get-UiText 'AttestationStepKnown' }
+    while ($steps.Count -lt 5) { $steps += '' }
+    Add-Finding -Id 'Tpm.AttestationFailed' -Severity Error -Area 'TPM' -Values (@($tpmLine, $Scenario.Text, $testSentence, $known, ($sentences -join ' ')) + $steps)
+}
+
 function Get-JoinState {
     $info = [ordered]@{}
     try {
@@ -1655,28 +2087,84 @@ function Test-AutopilotLeftovers {
     return $false
 }
 
+# The text of an event: the rendered message and the data fields, so a missing message text does not hide it.
+function Get-EventText {
+    param($Entry)
+    $values = @($Entry.Properties | ForEach-Object { [string]$_.Value })
+    return ('{0} {1}' -f $Entry.Message, ($values -join ' '))
+}
+
+function Get-EventTimeText {
+    param($Entry)
+    return $Entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+# The time of the newest sign that the technician flow (pre-provisioning) was started on this device, or an empty string.
+# Shell-Core event 62404 (CXID AutopilotWhiteGloveLanding) and event 62407 (name CommercialOOBE_WhiteGlove_TechnicianFlow_Started)
+# count when they are newer than the last start of Windows, or newer than 24 hours when that time is not known.
+function Get-TechnicianFlowTime {
+    param([datetime]$Since, [string]$LastBoot)
+    $boot = [datetime]::MinValue
+    $limit = (Get-Date).AddHours(-24)
+    if ([datetime]::TryParse($LastBoot, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$boot)) { $limit = $boot }
+    try {
+        $filter = @{ LogName = 'Microsoft-Windows-Shell-Core/Operational'; Id = 62404, 62407; StartTime = $Since }
+        foreach ($entry in @(Get-WinEvent -FilterHashtable $filter -MaxEvents 300 -ErrorAction Stop)) {
+            if ($entry.TimeCreated -le $limit) { break }
+            $text = Get-EventText $entry
+            if (($entry.Id -eq 62407 -and $text -match 'WhiteGlove_TechnicianFlow_Started') -or ($entry.Id -eq 62404 -and $text -match 'AutopilotWhiteGloveLanding')) {
+                return (Get-EventTimeText $entry)
+            }
+        }
+    }
+    catch { }
+    return ''
+}
+
+# Records in the profile the evidence of the technician flow (pre-provisioning): the time of the newest Shell-Core event
+# (Derived.TechnicianFlow) and where the evidence came from (Derived.TechnicianFlowSource: 'Event <time>', or 'Policy cache'
+# for an AutopilotMode that is not 0 on a profile that is not self-deploying). The Esp step adds 'Setup step'.
+function Add-TechnicianEvidence {
+    param($Autopilot, [datetime]$Since, [string]$LastBoot)
+    $time = Get-TechnicianFlowTime -Since $Since -LastBoot $LastBoot
+    if ($time) {
+        $Autopilot['Derived.TechnicianFlow'] = $time
+        $Autopilot['Derived.TechnicianFlowSource'] = 'Event ' + $time
+        return
+    }
+    $selfDeploying = ($Autopilot.Contains('Derived.SelfDeploying') -and [bool]$Autopilot['Derived.SelfDeploying'])
+    $mode = 0
+    if (-not $selfDeploying -and [int]::TryParse((Get-ProfileValue $Autopilot 'AutopilotMode'), [ref]$mode) -and $mode -ne 0) {
+        $Autopilot['Derived.TechnicianFlowSource'] = 'Policy cache'
+    }
+}
+
+# The deployment mode. The profile decides between user-driven and self-deploying (its OOBE flags). The technician flow
+# (pre-provisioning) is recorded in Derived.TechnicianFlowSource by Add-TechnicianEvidence and the Esp step.
+# Self-deploying and the technician flow use TPM attestation.
+function Get-DeploymentScenario {
+    param($Autopilot, [string]$Language = $script:Lang)
+    $selfDeploying = $false
+    $technician = $false
+    if (Test-AutopilotAssigned $Autopilot) {
+        $selfDeploying = ($Autopilot.Contains('Derived.SelfDeploying') -and [bool]$Autopilot['Derived.SelfDeploying'])
+        $technician = (-not $selfDeploying -and [bool](Get-ProfileValue $Autopilot 'Derived.TechnicianFlowSource'))
+    }
+    $key = 'UserDriven'
+    if ($selfDeploying) { $key = 'SelfDeploying' }
+    elseif ($technician) { $key = 'PreProvisioning' }
+    return [pscustomobject]@{
+        Key             = $key
+        Text            = Get-UiText ('Scenario' + $key) $Language
+        UsesAttestation = ($selfDeploying -or $technician)
+    }
+}
+
 function Get-AutopilotProfile {
     $values = Get-RegistryValues 'HKLM:\SOFTWARE\Microsoft\Provisioning\Diagnostics\AutoPilot'
     $info = [ordered]@{}
     foreach ($key in $values.Keys) { $info[$key] = Get-ShortText ([string]$values[$key]) 200 }
 
-    if ($values.Contains('CloudAssignedOobeConfig')) {
-        $oobe = [int]$values['CloudAssignedOobeConfig']
-        $flags = [ordered]@{
-            'SkipKeyboard'        = 0x400
-            'EnablePatchDownload' = 0x200
-            'SkipUpgradeUX'       = 0x100
-            'TpmRequired'         = 0x80
-            'DeviceAuth'          = 0x40
-            'TpmAttestation'      = 0x20
-            'SkipEula'            = 0x10
-            'SkipOemRegistration' = 0x08
-            'SkipExpressSettings' = 0x04
-            'DisallowLocalAdmin'  = 0x02
-        }
-        foreach ($flag in $flags.Keys) { $info['Oobe.' + $flag] = (($oobe -band $flags[$flag]) -ne 0) }
-        $info['Derived.SelfDeploying'] = (($oobe -band 0xC0) -ne 0)
-    }
     if ($values.Contains('CloudAssignedDomainJoinMethod')) {
         $info['Derived.JoinType'] = if ([int]$values['CloudAssignedDomainJoinMethod'] -eq 1) { 'Hybrid Entra join' } else { 'Entra join' }
     }
@@ -1693,6 +2181,28 @@ function Get-AutopilotProfile {
     }
     $available = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Provisioning\AutopilotPolicyCache' 'ProfileAvailable'
     if ($null -ne $available) { $info['Cache.ProfileAvailable'] = [string]$available }
+
+    # The OOBE flags come from the diagnostics key, or else from the copy in the policy cache.
+    $oobeText = ''
+    if ($values.Contains('CloudAssignedOobeConfig')) { $oobeText = [string]$values['CloudAssignedOobeConfig'] }
+    elseif ($info.Contains('Cache.CloudAssignedOobeConfig')) { $oobeText = [string]$info['Cache.CloudAssignedOobeConfig'] }
+    $oobe = 0
+    if ($oobeText -and [int]::TryParse($oobeText.Trim(), [ref]$oobe)) {
+        $flags = [ordered]@{
+            'SkipKeyboard'        = 0x400
+            'EnablePatchDownload' = 0x200
+            'SkipUpgradeUX'       = 0x100
+            'TpmRequired'         = 0x80
+            'DeviceAuth'          = 0x40
+            'TpmAttestation'      = 0x20
+            'SkipEula'            = 0x10
+            'SkipOemRegistration' = 0x08
+            'SkipExpressSettings' = 0x04
+            'DisallowLocalAdmin'  = 0x02
+        }
+        foreach ($flag in $flags.Keys) { $info['Oobe.' + $flag] = (($oobe -band $flags[$flag]) -ne 0) }
+        $info['Derived.SelfDeploying'] = (($oobe -band 0xC0) -ne 0)
+    }
 
     if ($values.Contains('IsAutoPilotDisabled') -and [int]$values['IsAutoPilotDisabled'] -eq 1) {
         Add-Finding -Id 'Autopilot.Disabled' -Severity Warning -Area 'Autopilot'
@@ -1918,21 +2428,13 @@ function Get-DeploymentFacts {
     if (Test-AutopilotAssigned $ap) {
         Add-FactRow $facts 'Autopilot profile' (Get-ProfileValue $ap 'DeploymentProfileName')
 
-        $mode = Get-ProfileValue $ap 'AutopilotMode'
-        $modeText = ''
-        if ($mode) {
-            switch ($mode) {
-                '0' { $modeText = 'User-driven' }
-                '1' { $modeText = 'Self-deploying' }
-                '2' { $modeText = 'Pre-provisioning' }
-                default { $modeText = $mode }
-            }
+        $scenario = Get-DeploymentScenario -Autopilot $ap
+        Add-FactRow $facts 'Mode' $scenario.Text
+        if ($scenario.UsesAttestation) {
+            Add-FactRow $facts 'TPM attestation' (Get-UiText 'FactsAttestationNeeded')
+            Add-FactRow $facts 'TPM' (Get-DeviceValue (Get-ReportPart $Report 'TpmAttestation') 'TPM')
         }
-        elseif ($null -ne $ap -and $ap.Contains('Derived.SelfDeploying')) {
-            $modeText = 'User-driven'
-            if ([bool]$ap['Derived.SelfDeploying']) { $modeText = 'Self-deploying' }
-        }
-        Add-FactRow $facts 'Mode' $modeText
+        else { Add-FactRow $facts 'TPM attestation' (Get-UiText 'FactsAttestationNotNeeded') }
 
         $joinText = ''
         if ($null -ne $ap -and $ap.Contains('Derived.JoinType')) { $joinText = [string]$ap['Derived.JoinType'] }
@@ -2084,7 +2586,7 @@ function Get-MdmEnrollment {
         if ($lastSync) {
             try {
                 $syncTime = [datetime]::ParseExact([string]$lastSync, 'yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None)
-                $lastSyncText = $syncTime.ToString('yyyy-MM-dd HH:mm:ss')
+                $lastSyncText = $syncTime.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
                 if ($provider -eq 'MS DM Server' -and $syncTime -lt (Get-Date).AddDays(-2)) {
                     Add-Finding -Id 'Mdm.SyncStale' -Severity Warning -Area 'MDM' -Values @($lastSyncText)
                 }
@@ -2129,10 +2631,8 @@ function Get-MdmEnrollment {
         }
         else { Add-Finding -Id 'Mdm.Unmanaged' -Severity Info -Area 'MDM' }
     }
-    elseif ($intune.Count -eq 0 -and $NotJoined) {
-        Add-Finding -Id 'Mdm.WaitingForSignIn' -Severity Info -Area 'MDM'
-    }
-    elseif ($intune.Count -eq 0) {
+    elseif ($intune.Count -eq 0 -and -not $NotJoined) {
+        # A device that is not joined yet is not reported here: the Esp step knows the setup stage and decides on Mdm.WaitingForSignIn.
         Add-Finding -Id 'Mdm.NotEnrolled' -Severity Error -Area 'MDM'
     }
     elseif ($intune.Count -gt 1) {
@@ -2360,7 +2860,7 @@ function Get-MsiInstallAttempts {
                 $name = $code
                 if ($code -and $names.ContainsKey($code)) { $name = $names[$code] }
                 $rows.Add([pscustomobject]@{
-                        Time        = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+                        Time        = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
                         Name        = $name
                         ProductCode = $code
                         ExitCode    = $exitText
@@ -2463,7 +2963,7 @@ function Get-BlockedFiles {
                 if (@($source.Blocked) -contains [int]$entry.Id) { $kind = 'Blocked' }
                 elseif (@($source.Info) -contains [int]$entry.Id) { $kind = 'Info' }
                 $rows.Add([pscustomobject]@{
-                        Time    = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+                        Time    = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
                         Source  = $source.Source
                         Id      = $entry.Id
                         Kind    = $kind
@@ -2608,7 +3108,7 @@ function Get-ImeLogErrors {
                 $parsed = [datetime]::MinValue
                 [void][datetime]::TryParse($stamp, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)
                 $rows += [pscustomobject]@{
-                    Time    = $parsed.ToString('yyyy-MM-dd HH:mm:ss')
+                    Time    = $parsed.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
                     File    = $file.Name
                     Message = Get-ShortText $match.Groups[1].Value 300
                 }
@@ -2650,7 +3150,7 @@ function Get-DiagEvents {
         if ($seen.ContainsKey($key)) { continue }
         $seen[$key] = $true
         [pscustomobject]@{
-            Time    = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+            Time    = $entry.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
             Level   = $entry.LevelDisplayName
             LevelId = $entry.Level
             Log     = ($entry.LogName -replace '^Microsoft-Windows-', '')
@@ -5080,7 +5580,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.7.2'
+$ScriptVersion = '1.7.3'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
@@ -5134,7 +5634,7 @@ if (-not $isAdmin) {
 
 $since = (Get-Date).AddDays(-$Days)
 $report = [ordered]@{}
-$report['Generated'] = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+$report['Generated'] = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
 $report['Tool'] = "DiagVice $ScriptVersion by $ScriptAuthor"
 $device = [ordered]@{}
 $autopilot = [ordered]@{}
@@ -5142,7 +5642,7 @@ $join = [ordered]@{}
 $appNames = @{}
 $events = @()
 $errorCodes = @()
-$selfDeploying = $false
+$scenario = Get-DeploymentScenario -Autopilot $null
 $profileIsHybrid = $false
 $profileAssigned = $false
 $enrolledNow = $false
@@ -5157,9 +5657,10 @@ $steps = @(
     }
     @{ Key = 'Autopilot'; Action = {
             $autopilot = Get-AutopilotProfile
-            $report['AutopilotProfile'] = $autopilot
             $profileAssigned = Test-AutopilotAssigned $autopilot
-            $selfDeploying = ($profileAssigned -and [bool]$autopilot['Derived.SelfDeploying'])
+            if ($profileAssigned) { Add-TechnicianEvidence -Autopilot $autopilot -Since $since -LastBoot (Get-DeviceValue $device 'LastBoot') }
+            $report['AutopilotProfile'] = $autopilot
+            $scenario = Get-DeploymentScenario -Autopilot $autopilot
             $profileIsHybrid = ($profileAssigned -and $autopilot['Derived.JoinType'] -eq 'Hybrid Entra join')
         }
     }
@@ -5175,7 +5676,7 @@ $steps = @(
         }
     }
     @{ Key = 'Hybrid'; Action = { $report['Hybrid'] = Get-HybridJoinState -ProfileIsHybrid $profileIsHybrid -Device $device } }
-    @{ Key = 'Tpm'; Action = { $report['Tpm'] = Get-TpmInfo -AttestationRequired $selfDeploying } }
+    @{ Key = 'Tpm'; Action = { $report['Tpm'] = Get-TpmInfo -AttestationRequired $scenario.UsesAttestation } }
     @{ Key = 'Mdm'; Action = {
             $notJoined = ($join['AzureAdJoined'] -eq 'NO' -and $join['DomainJoined'] -eq 'NO')
             $inOobe = ((Get-DeviceValue $device 'OOBEInProgress') -eq '1')
@@ -5207,11 +5708,44 @@ $steps = @(
     @{ Key = 'Esp'; Action = {
             $espValues = Get-RegistryValues 'HKLM:\SOFTWARE\Microsoft\Provisioning\AutopilotSettings'
             $report['SetupProgress'] = Get-SetupProgress -Values $espValues -AccountSkipped (Test-AccountSkipped $report['MdmEnrollment'])
+            # The device is not signed in yet only on the user-driven path, and before the setup page has started or failed.
+            $setupStage = $report['SetupProgress'].Stage
+            if ($notJoined -and $profileAssigned -and -not $enrolledNow -and $scenario.Key -eq 'UserDriven' -and $setupStage -ne 'failed' -and $setupStage -ne 'running') {
+                Add-Finding -Id 'Mdm.WaitingForSignIn' -Severity Info -Area 'MDM'
+            }
             $report['EspCategories'] = @(Get-EspCategoryStatus -Progress $report['SetupProgress'] -Enrolled $enrolledNow)
             $espFailed = ($report['SetupProgress'].Stage -eq 'failed')
             $appNames = Get-ImeAppNames
             $report['EspTracking'] = @(Get-EspTracking -NameMap $appNames -EspFailed $espFailed)
             $report['EspExpectedItems'] = @(Get-EspExpectedItems)
+        }
+    }
+    @{ Key = 'Attestation'; Action = {
+            $tpmStep = Get-TpmFailedStep -Progress $report['SetupProgress']
+            $tpmStepFailed = ($null -ne $tpmStep)
+            # A failed step "Securing your hardware" on a user-driven profile is itself the sign of pre-provisioning.
+            if ($tpmStepFailed -and $profileAssigned -and $scenario.Key -eq 'UserDriven') {
+                $autopilot['Derived.TechnicianFlowSource'] = 'Setup step'
+                $scenario = Get-DeploymentScenario -Autopilot $autopilot
+            }
+            # The finding and the test only make sense while the device is not enrolled.
+            $raise = ($tpmStepFailed -and -not $enrolledNow)
+            $attestationTest = $null
+            $testNote = ''
+            if ($tpmStepFailed) {
+                if (-not $TestAttestation) { $testNote = (Get-UiText 'AttestationTestNotRequested') -f [int][math]::Ceiling($script:AttestationTestSeconds / 60) }
+                elseif (-not $raise) { $testNote = (Get-UiText 'AttestationTestNotRun') -f (Get-UiText 'AttestationReasonEnrolled') }
+                elseif (-not $isAdmin) { $testNote = (Get-UiText 'AttestationTestNotRun') -f (Get-UiText 'AttestationReasonElevation') }
+                elseif ($ui) { $testNote = (Get-UiText 'AttestationTestNotRun') -f (Get-UiText 'AttestationReasonWindow') }
+                else { $attestationTest = Invoke-AttestationTest }
+            }
+            $attemptTime = Get-CurrentAttemptTime -Autopilot $autopilot -Device $device
+            $history = Get-AttestationHistory -Since $since -Current $attemptTime
+            $report['TpmAttestation'] = Get-TpmAttestation -Tpm $report['Tpm'] -Scenario $scenario -History $history -Since $since -StepFailed $tpmStepFailed -TestNote $testNote -Test $attestationTest
+            if ($raise) {
+                $timedOut = ((([string]$tpmStep.Text) + ' ' + ([string]$tpmStep.Detail)) -match '0x800705b4')
+                Add-AttestationFinding -Attestation $report['TpmAttestation'] -Scenario $scenario -History $history -Test $attestationTest -TimedOut $timedOut
+            }
         }
     }
     @{ Key = 'Apps'; Action = {
@@ -5279,6 +5813,7 @@ if ($ui) {
     if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
         $workerParameters = @{ OutputPath = $OutputPath; Days = $Days; MaxEventsPerLog = $MaxEventsPerLog; Language = $script:Lang; Console = $true }
         if ($SkipNetwork) { $workerParameters['SkipNetwork'] = $true }
+        if ($TestAttestation) { $workerParameters['TestAttestation'] = $true }
         $ui.WorkerParameters = $workerParameters
         try {
             Start-DiagWorker -Ui $ui -ScriptPath $PSCommandPath -Parameters $workerParameters
@@ -5369,6 +5904,7 @@ if ($runInThread) {
     Write-Section 'Join state (dsregcmd)' $join
     Write-Section 'Hybrid join' $report['Hybrid']
     Write-Section 'TPM' $report['Tpm']
+    Write-Section 'TPM attestation' $report['TpmAttestation']
     Write-Section 'MDM enrollment' $report['MdmEnrollment'] -AsList
     Write-Section 'MDM enrollment attempts' ($report['EnrollmentAttempts'] | Select-Object Time, Error)
     Write-Section 'ESP categories' ($report['EspCategories'] | Select-Object Category, Step, State, Text)
@@ -5395,7 +5931,7 @@ if ($runInThread) {
 
     $titles = [ordered]@{
         Findings = 'Findings'; Deployment = 'Deployment'; Device = 'Device'; AutopilotProfile = 'Autopilot profile'; JoinState = 'Join state (dsregcmd)'
-        Hybrid = 'Hybrid join'; Tpm = 'TPM'; MdmEnrollment = 'MDM enrollment'; EnrollmentAttempts = 'MDM enrollment attempts'; EspCategories = 'ESP categories'
+        Hybrid = 'Hybrid join'; Tpm = 'TPM'; TpmAttestation = 'TPM attestation'; MdmEnrollment = 'MDM enrollment'; EnrollmentAttempts = 'MDM enrollment attempts'; EspCategories = 'ESP categories'
         EspTracking = 'ESP tracked items'; EspExpectedItems = 'ESP expected items'; Ime = 'Intune Management Extension'
         Win32Apps = 'Win32 apps'; MsiApps = 'MSI (LOB) apps'; MsiInstallAttempts = 'MSI install attempts'; InstallerLog = 'Agent installer log (failure)'
         BlockedFiles = 'Blocked files (Code Integrity and AppLocker)'; Scripts = 'Platform scripts'; ImeLogErrors = 'IME log errors'
