@@ -36,6 +36,7 @@ Run elevated.
 | `-Collect` | Also collect raw logs (IME logs, MDM diagnostics cab, event logs, registry exports) into a zip, and copy it to the share or upload it when one is configured. |
 | `-Days` | How far back to read event logs. Default 7. |
 | `-SkipNetwork` | Skip endpoint, TLS and time checks. |
+| `-SkipAttestationTest` | Do not run the TPM attestation test (see "TPM attestation" below). |
 | `-OutputPath` | Folder for reports. Default `C:\ProgramData\DiagVice`. |
 | `-PassThru` | Return the report object to the pipeline. |
 
@@ -97,7 +98,8 @@ The tool is English only.
 - Device: model, serial number, OS build, Secure Boot, disk space, pending reboot.
 - Autopilot profile, including the decoded OOBE configuration and join type.
 - Join state from `dsregcmd`, and for hybrid join the domain controller lookup and `NetSetup.LOG`.
-- TPM version, attestation capability and EK certificate, judged against the profile.
+- The deployment mode: user-driven, self-deploying, or user-driven with pre-provisioning (technician flow).
+- TPM version, attestation capability and EK certificate, judged against the deployment mode, and the table "TPM attestation" (see below).
 - MDM enrollment, MDM certificate, scheduled tasks and last successful sync.
 - Enrollment Status Page categories and steps, and tracked items, with app names resolved from the IME logs.
 - Win32 apps, MSI (LOB) apps and platform scripts, plus the latest errors in the IME logs.
@@ -106,9 +108,34 @@ The tool is English only.
 - TLS handshake to the Autopilot, Intune and Entra endpoints, signs of TLS inspection, proxy and clock offset.
 - A merged timeline from the relevant event logs and a count of the error codes found in it.
 
+## Deployment mode and TPM attestation
+
+The mode in the Deployment list is one of three texts:
+
+- **User-driven**: the profile does not use TPM attestation and the technician flow was not started.
+- **Self-deploying**: the profile uses the self-deploying flags (the same test as before: the TPM required or device authentication bit of the OOBE configuration). Self-deploying stays self-deploying when it was started from the technician screen.
+- **User-driven with pre-provisioning (technician flow)**: the profile is user-driven, but the technician flow was started (Windows key five times). The tool sees this in the Shell-Core event log (event 62404 with the screen `AutopilotWhiteGloveLanding`, or event 62407 named `CommercialOOBE_WhiteGlove_TechnicianFlow_Started`, newer than the last start of Windows), or in a policy cache `AutopilotMode` that is not 0. The raw `AutopilotMode` value is only shown in the table "Autopilot profile", together with `Derived.TechnicianFlow`, the time of the newest event that was found.
+
+Self-deploying and the technician flow need TPM attestation. The Deployment list shows "TPM attestation: Needed" and the TPM (maker, model, firmware, version) in that case, and "Not needed" otherwise. The ticket text adds the TPM line when attestation is needed or when the step "Securing your hardware" failed.
+
+The table "TPM attestation" (after "TPM" in All details and in the reports) has these rows, and leaves out the ones that are empty:
+
+- `TPM`: maker, model and firmware, for example `ST Microelectronics ST33KTPM2XSPI, firmware 9.512.0.0, TPM 2.0 (spec 1.59)`.
+- `EK certificate`, `Ready for attestation`, `Capable of attestation`, and `Needed by this deployment`.
+- `Last attestation` and `AIK certificate`, from the Autopilot log (events 177 attempt, 157 duration, 169 identity confirmed, 253 and 191 AIK certificate) in the event window.
+- `Attestation error 1` to `5`: the newest errors and warnings about the TPM, attestation, AIK or EK in the Autopilot and management service logs. The management service error 1005 with HRESULT 0x8007029c from `tpmoperations.cpp` is written on every start of Windows and is left out.
+- `Known issue`: the TPM manufacturer is ST Micro (`STM`) or Nuvoton (`NTC`). Microsoft lists attestation failures for recent models of these with RSA 3072-bit support (Autopilot known issues). The manufacturer ids are in `$script:TpmKnownIssueVendors`.
+- `Attestation test` and `Attestation test output`: see below.
+
+When the step "Securing your hardware" has failed, the finding `Tpm.AttestationFailed` is raised. The verdict then says that the step is TPM attestation, which the mode needs, names the TPM, and gives steps for the mode: for pre-provisioning on a user-driven profile, reset the device and let the user sign in normally, or update the BIOS and TPM firmware; for self-deploying, reset and try again and update the firmware. If attestation is not needed by the mode, the verdict says so and asks whether pre-provisioning was started.
+
+**Attestation test.** Only when that step has failed, the tool runs `certreq.exe -enrollaik -config ""` once, with a limit of 90 seconds. That is the same enrollment of the attestation identity key that Windows itself performs for TPM attestation. It runs in the background check (the second runspace) or in console mode, never on the thread of the window, and only when the tool runs elevated. The result is `Passed` (exit code 0) or `Failed` with the error code and one line of text, and the last six lines of output. Use `-SkipAttestationTest` to turn it off.
+
+"Waiting for sign-in" is not reported during pre-provisioning or self-deploying, nor once the setup page has started or failed.
+
 ## Output
 
-An HTML report, a JSON report and a plain-text summary for tickets are written to the output folder. The HTML report starts with the verdict, the setup progress and the steps, and the Deployment table comes right after the findings. All details lists the tables MSI install attempts, Agent installer log (failure) and Blocked files (Code Integrity and AppLocker) after MSI (LOB) apps. When no Autopilot profile is assigned, the Deployment list shows "None assigned" and leaves out the values from an earlier registration; the Autopilot profile table keeps all raw values. In the JSON report each finding has `Id`, `Severity`, `Area`, `Priority`, `Message`, `Steps` and `Values`; the tables `MsiInstallAttempts` (Time, Name, ProductCode, ExitCode, Log), `InstallerLog` (Line) and `BlockedFiles` (Time, Source, Id, Kind, Message); `Verdict` (with `Tone`), `SetupProgress` (stage, three groups with their steps) and `Deployment` (name and value pairs) are included. The endpoint test connects directly and does not use a proxy.
+An HTML report, a JSON report and a plain-text summary for tickets are written to the output folder. The HTML report starts with the verdict, the setup progress and the steps, and the Deployment table comes right after the findings. All details lists the table TPM attestation after TPM, and the tables MSI install attempts, Agent installer log (failure) and Blocked files (Code Integrity and AppLocker) after MSI (LOB) apps. When no Autopilot profile is assigned, the Deployment list shows "None assigned" and leaves out the values from an earlier registration; the Autopilot profile table keeps all raw values. In the JSON report each finding has `Id`, `Severity`, `Area`, `Priority`, `Message`, `Steps` and `Values`; the tables `MsiInstallAttempts` (Time, Name, ProductCode, ExitCode, Log), `InstallerLog` (Line) and `BlockedFiles` (Time, Source, Id, Kind, Message); `Verdict` (with `Tone`), `SetupProgress` (stage, three groups with their steps) and `Deployment` (name and value pairs) are included. The endpoint test connects directly and does not use a proxy.
 
 The window title is set with `$BrandTitle` in the main section of the script.
 

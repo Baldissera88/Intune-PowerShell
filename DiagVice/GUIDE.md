@@ -1,6 +1,6 @@
 # DiagVice guide for supporters
 
-DiagVice checks a Windows device that is stuck or failing in Autopilot or Intune enrollment and tells you in plain words what is wrong and what to do next. It only reads from the device. It changes nothing.
+DiagVice checks a Windows device that is stuck or failing in Autopilot or Intune enrollment and tells you in plain words what is wrong and what to do next. It only reads from the device. The one exception is a short TPM attestation test that runs only when setup has stopped at "Securing your hardware" (see below).
 
 ## Start it
 
@@ -38,6 +38,18 @@ The verdict is one of these:
 Grey cards are not problems: **Waiting for sign-in** means the profile is downloaded and the user has not signed in yet, **No Autopilot profile** means the device is not registered in Autopilot (or its registration was removed), so Windows shows its standard sign-in page, and **This device is not managed** means there is nothing to diagnose. Error codes found in the event logs are only notes in the list and never decide the verdict by themselves. When setup failed on a device provisioned in the last 48 hours, the sentence also mentions network errors found there.
 
 When setup stops at "Preparing your device for mobile management", DiagVice now says whether the Intune Management Extension failed to install, and how often and with which error. The log package then contains the installer log of the extension and the Code Integrity, AppLocker and installer events, so second-line support can see why. The package can contain file paths from blocked-file events.
+
+## When setup stops at "Securing your hardware"
+
+"Securing your hardware" is the first step of Device preparation. In this step the device proves to Intune that its TPM, the security chip, is genuine. This is called TPM attestation. Only two kinds of setup need it: self-deploying mode, and pre-provisioning (the technician flow that starts when you press the Windows key five times). A normal user-driven setup does not use it.
+
+The Deployment list shows which one the device uses: "User-driven", "Self-deploying" or "User-driven with pre-provisioning (technician flow)", and whether TPM attestation is needed. When this step fails, the verdict says that the step is TPM attestation, names the TPM (maker, model and firmware) and gives steps for that kind of setup. The table "TPM attestation" under All details shows what the logs say about the last attestation. Some recent ST Micro and Nuvoton TPMs are on Microsoft's list of known attestation problems; the verdict says so when the device has one.
+
+When you run the tool as administrator, it also tests the attestation once while it checks the device. This takes up to 90 seconds and is the same enrollment that Windows performs by itself. The verdict says whether the test passed or failed. A passed test means the failure can come and go. The switch `-SkipAttestationTest` turns the test off.
+
+What to do: follow "Do this now". With pre-provisioning on a user-driven profile, the fastest way is to reset the device and let the user sign in on the normal sign-in page, because that path needs no TPM attestation. To keep using pre-provisioning or self-deploying, install the newest BIOS and TPM firmware from the manufacturer and try again. Send the logs to second-line support if it fails again.
+
+During pre-provisioning and self-deploying nobody signs in, so "Waiting for sign-in" is not shown there, and not once the setup page has started either.
 
 **Show details** unfolds the part for second-line support below the buttons:
 
