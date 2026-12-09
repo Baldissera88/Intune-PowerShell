@@ -1,0 +1,7 @@
+﻿# Group tags shown in the list, in this order. Save as GroupTags.txt next to the script.
+# One group tag per line, or Name = Tag to show a site name next to the tag.
+# Lines starting with # are ignored. Save as UTF-8.
+
+Personal = FIX-Personal
+Denmark (Office) = DK-Shared-OFFICE
+Kiosk = Kiosk
