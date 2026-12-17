@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 1.7.3
+.VERSION 1.8.0
 
 .GUID 09f8903f-a82b-4fd7-b674-a28303341791
 
@@ -25,6 +25,12 @@
 .EXTERNALSCRIPTDEPENDENCIES
 
 .RELEASENOTES
+1.8.0 The version and the update state are shown in the window title, at the top of the window, on the first lines of the
+      console and in the reports: "Up to date", "DiagVice X.Y.Z is out" with the link to the script on GitHub, "Could not
+      check" or "Update check turned off". The script reads the version line of the script on GitHub in the background
+      with a 3 second timeout and never downloads or replaces itself. New switch -NoUpdateCheck; the check is also
+      off as SYSTEM, in WinPE, in OOBE and ESP (defaultuser0), when the output folder is a network share, and with the
+      policy value DisableUpdateCheck=1 in HKLM\SOFTWARE\Policies\Vice\DiagVice.
 1.7.3 Pre-provisioning (technician flow) is recognised and shown as the deployment mode instead of "Self-deploying".
       New table "TPM attestation" (TPM maker, model and firmware, EK certificate, last attestation, errors, known
       issue) and, when setup stops at "Securing your hardware", a live attestation test with certreq
@@ -137,6 +143,13 @@
     script or in the output folder. An invalid path is ignored with a warning. A path from the output folder only
     fills in the dialog; -Console -Collect copies automatically only for -SharePath or the file next to the script.
 
+.PARAMETER NoUpdateCheck
+    Do not look for a newer DiagVice. At every start the script reads the version line of DiagVice.ps1 on GitHub in the
+    background (3 second timeout) and shows "Up to date", "DiagVice X.Y.Z is out" with the link, or "Could not check".
+    It never downloads or replaces itself. The check is also off when running as SYSTEM, in WinPE, in OOBE or the
+    Enrollment Status Page (defaultuser0), when the output folder is a network share, and when the policy value
+    DisableUpdateCheck=1 exists under HKLM\SOFTWARE\Policies\Vice\DiagVice.
+
 .PARAMETER Language
     Kept for compatibility. The tool is English only.
 
@@ -151,6 +164,10 @@
     the share copy and the upload in a second runspace by starting this script with -JobState. The script then does
     only the requested action, without a window and without checks, and writes its stage and result
     into the hashtable. Not meant to be used by hand.
+
+.PARAMETER UpdateState
+    Internal. A synchronized hashtable passed by the window so that the second runspace reports the same update state.
+    Not meant to be used by hand.
 
 .PARAMETER WorkerState
     Internal. A synchronized hashtable passed by the window, which runs the checks in a second runspace
@@ -182,6 +199,8 @@ param(
     [ValidateSet('auto', 'da', 'en', 'de', 'fr', 'it')][string]$Language = 'auto',
     [ValidateSet('Vice', 'Light', 'Dark')][string]$Theme = 'Vice',
     [switch]$PassThru,
+    [switch]$NoUpdateCheck,
+    [hashtable]$UpdateState,
     [hashtable]$WorkerState,
     [hashtable]$JobState
 )
@@ -435,6 +454,13 @@ $script:Text = @{
             ColFinding = 'Finding'
             Version = 'Version'
             By = 'by'
+            UpdateChecking = 'Checking for updates...'
+            UpdateUpToDate = 'Up to date'
+            UpdateNewer = 'DiagVice {0} is out'
+            UpdateNewerLink = 'DiagVice {0} is out: {1}'
+            UpdateFailed = 'Could not check'
+            UpdateOff = 'Update check turned off'
+            LogUpdate = 'Update check: {0}'
             SelectFinding = 'Select a finding to see what to do.'
             NoFindings = 'No problems detected.'
             SerialNumber = 'Serial number'
@@ -1413,6 +1439,7 @@ function Get-TicketText {
     $verdict = Get-Verdict -Findings $Findings -Progress $Progress -Report $Report -Language $Language
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add([string]$Report['Tool'])
+    if ($Report['UpdateCheck']) { $lines.Add([string]$Report['UpdateCheck']) }
     $lines.Add(('{0}: {1}' -f (Get-UiText 'TicketTime' $Language), (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')))
     $lines.Add(('{0}: {1}' -f (Get-UiText 'TicketComputer' $Language), (Get-DeviceValue $device 'ComputerName' $env:COMPUTERNAME)))
     $lines.Add(('{0}: {1}' -f (Get-UiText 'SerialNumber' $Language), (Get-DeviceValue $device 'SerialNumber')))
@@ -4452,6 +4479,7 @@ function New-DiagWindow {
         [string]$Serial,
         [string]$Version,
         [string]$Author,
+        $UpdateState,
         [string[]]$StepKeys,
         [string]$Theme = 'Vice',
         [bool]$Advanced = $false
@@ -4464,7 +4492,7 @@ function New-DiagWindow {
     Request-DiagDarkMode
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = '{0} {1} - {2} - {3}' -f $Title, $Version, $Author, $Computer
+    $form.Text = '{0} {1} - {2} - {3} - {4}' -f $Title, $Version, (Get-DiagUpdateText -State $UpdateState -NoLink), $Author, $Computer
     $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
     $form.ClientSize = New-Object System.Drawing.Size(780, $script:DiagHeightSimple)
     $form.StartPosition = 'CenterScreen'
@@ -4478,7 +4506,7 @@ function New-DiagWindow {
     $header = New-DiagPanel -Parent $form -Back 'Card' -X 0 -Y 0 -W 780 -H 64
     [void](New-DiagLabel -Parent $header -Font 'Title' -Back 'Card' -Fore 'Text' -X 16 -Y 2 -W 400 -H 36 -Text $Title)
     $subLabel = New-DiagLabel -Parent $header -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 18 -Y 38 -W 400 -H 22
-    [void](New-DiagLabel -Parent $header -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 560 -Y 8 -W 204 -H 22 -Align 'MiddleRight' -Text ('{0} {1}' -f (Get-UiText 'Version'), $Version))
+    $versionLabel = New-DiagLabel -Parent $header -Font 'Ui' -Back 'Card' -Fore 'Text2' -X 424 -Y 8 -W 340 -H 22 -Align 'MiddleRight' -Text ('{0} {1} - {2}' -f (Get-UiText 'Version'), $Version, (Get-DiagUpdateText -State $UpdateState -NoLink))
     [void](New-DiagLabel -Parent $header -Font 'UiSemi' -Back 'Card' -Fore 'Text' -X 424 -Y 32 -W 340 -H 24 -Align 'MiddleRight' -Text ('{0} {1}' -f (Get-UiText 'By'), $Author))
     [void](New-DiagPanel -Parent $form -Back 'Accent' -X 0 -Y 64 -W 780 -H 2)
 
@@ -4626,7 +4654,8 @@ function New-DiagWindow {
             Update-DiagWorker -Ui $state
             if ($state.Rerun -and $state.WorkerFinished) { Complete-DiagRerun -Ui $state }
             Update-DiagJob -Ui $state
-            if ($null -eq $state.Worker -and $null -eq $state.Job) { $this.Stop() }
+            Update-DiagUpdateView -Ui $state
+            if ($null -eq $state.Worker -and $null -eq $state.Job -and $state.UpdateApplied) { $this.Stop() }
         })
     $form.Add_FormClosed({
             $state = $this.Tag
@@ -4644,6 +4673,7 @@ function New-DiagWindow {
 
     $window = @{
         Form = $form; Computer = $Computer; Serial = $Serial
+        Title = $Title; Version = $Version; Author = $Author; Update = $UpdateState; UpdateApplied = $false; VersionLabel = $versionLabel
         SubLabel = $subLabel; Buttons = $buttons; SharePath = ''
         StepKeys = $StepKeys; Tip = (New-Object System.Windows.Forms.ToolTip); RowImages = $rowImages
         StepStates = [string[]](@('pending') * @($StepKeys).Count); StepCounts = [int[]](@(0) * @($StepKeys).Count); ActiveIndex = -1
@@ -4667,6 +4697,7 @@ function New-DiagWindow {
     $form.Show()
     [System.Windows.Forms.Application]::DoEvents()
     Set-DiagTitleBar -Form $form -Dark ([bool]$script:Palette['IsDark'])
+    Update-DiagUpdateView -Ui $window
     return $window
 }
 
@@ -5042,6 +5073,7 @@ function Update-DiagWorker {
 function Show-DiagResults {
     param($Ui, $Report, $Titles, $Findings, $Progress, [string]$HtmlPath, [string]$JsonPath, [string]$TxtPath, [string]$OutputPath, [string]$BaseName, [string]$UploadAddress, $UploadCheck)
     if ($Ui.Form.IsDisposed) { return }
+    Update-DiagUpdateView -Ui $Ui
     $errors = 0
     $warnings = 0
     $notes = 0
@@ -5141,6 +5173,7 @@ function Complete-DiagRerun {
 function Set-DiagStep {
     param($Ui, [int]$Index, [string]$State, [int]$FindingCount = 0)
     if ($Ui.Form.IsDisposed) { return }
+    Update-DiagUpdateView -Ui $Ui
     $Ui.StepStates[$Index] = $State
     if ($State -eq 'active') { $Ui.ActiveIndex = $Index }
     else { $Ui.StepCounts[$Index] = $FindingCount }
@@ -5568,6 +5601,167 @@ function Complete-DiagJob {
 
 # Main
 
+# Update check. The script reads the .VERSION line of the script on GitHub (first 4 KB) in a second runspace and compares it
+# with its own version. It never downloads or replaces itself. The state is a synchronized hashtable shared with the window.
+$script:UpdateRawUrl = 'https://raw.githubusercontent.com/Baldissera88/Intune-PowerShell/main/DiagVice/DiagVice.ps1'
+$script:UpdateLinkUrl = 'https://github.com/Baldissera88/Intune-PowerShell/blob/main/DiagVice/DiagVice.ps1'
+$script:UpdateSeconds = 3
+
+# Returns the reason the check must not run, or an empty string when it may run.
+function Get-DiagUpdateOffReason {
+    param([bool]$Switch, [bool]$IsSystem, [bool]$IsWinPE, [string]$UserName, [string]$OutputPath, $PolicyValue)
+    if ($Switch) { return 'Switch' }
+    if ($IsSystem) { return 'System' }
+    if ($IsWinPE) { return 'WinPE' }
+    if ($UserName -eq 'defaultuser0') { return 'Oobe' }
+    if ($OutputPath -and $OutputPath.StartsWith('\\')) { return 'Share' }
+    if ($null -ne $PolicyValue -and [string]$PolicyValue -eq '1') { return 'Policy' }
+    return ''
+}
+
+function Get-DiagUpdateEnvironment {
+    $facts = @{ IsSystem = $false; IsWinPE = $false; UserName = [string]$env:USERNAME; Policy = $null }
+    try { $facts.IsSystem = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18') } catch { }
+    try { $facts.IsWinPE = (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\MiniNT') } catch { }
+    try { $facts.Policy = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Vice\DiagVice' -Name 'DisableUpdateCheck' -ErrorAction Stop).DisableUpdateCheck } catch { }
+    return $facts
+}
+
+# Reads the version from the text of the first bytes of a script, or returns $null.
+function Get-DiagLatestVersion {
+    param([string]$Text)
+    if (-not $Text) { return $null }
+    $match = [regex]::Match($Text, '(?m)^\s*\.VERSION\s+(\d+(?:\.\d+){1,3})\s*$')
+    if (-not $match.Success) { return $null }
+    $version = $null
+    if ([version]::TryParse($match.Groups[1].Value, [ref]$version)) { return $version }
+    return $null
+}
+
+# Sets Status to UpToDate, Newer or Failed once the answer is in or the time is up. Never waits.
+function Update-DiagUpdateState {
+    param([hashtable]$State, [string]$Current)
+    if ($null -eq $State -or $State['Status'] -ne 'Checking') { return }
+    if ($State['Done']) {
+        $latest = Get-DiagLatestVersion -Text ([string]$State['Raw'])
+        $now = $null
+        if ($null -eq $latest -or -not [version]::TryParse($Current, [ref]$now)) { $State['Status'] = 'Failed' }
+        else {
+            $State['Latest'] = $latest.ToString()
+            if ($latest -gt $now) { $State['Status'] = 'Newer' } else { $State['Status'] = 'UpToDate' }
+        }
+    }
+    elseif (([datetime]::UtcNow - [datetime]$State['Started']).TotalSeconds -gt ($script:UpdateSeconds + 1)) {
+        $State['Status'] = 'Failed'
+    }
+}
+
+# Waits for the answer for at most the time the check has left, then settles the state.
+function Wait-DiagUpdateState {
+    param([hashtable]$State, [string]$Current)
+    if ($null -eq $State) { return }
+    while ($State['Status'] -eq 'Checking' -and -not $State['Done'] -and ([datetime]::UtcNow - [datetime]$State['Started']).TotalSeconds -le ($script:UpdateSeconds + 1)) {
+        Start-Sleep -Milliseconds 50
+    }
+    Update-DiagUpdateState -State $State -Current $Current
+}
+
+function Get-DiagUpdateText {
+    param($State, [switch]$NoLink)
+    if ($null -eq $State) { return (Get-UiText 'UpdateOff') }
+    switch ([string]$State['Status']) {
+        'UpToDate' { return (Get-UiText 'UpdateUpToDate') }
+        'Newer' {
+            if ($NoLink) { return ((Get-UiText 'UpdateNewer') -f $State['Latest']) }
+            return ((Get-UiText 'UpdateNewerLink') -f $State['Latest'], $script:UpdateLinkUrl)
+        }
+        'Failed' { return (Get-UiText 'UpdateFailed') }
+        'Off' { return (Get-UiText 'UpdateOff') }
+        default { return (Get-UiText 'UpdateChecking') }
+    }
+}
+
+# Starts the check in a second runspace and returns the state. When the check is off the state is Off and nothing starts.
+function New-DiagUpdateState {
+    param([string]$OffReason)
+    $state = [hashtable]::Synchronized(@{ Status = 'Off'; Reason = $OffReason; Done = $true; Raw = ''; Error = ''; Latest = ''; Started = [datetime]::UtcNow; Ps = $null })
+    if ($OffReason) { return $state }
+    $state['Status'] = 'Checking'
+    $state['Done'] = $false
+    try {
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+                param($State, $Url, $Seconds)
+                try {
+                    [Net.ServicePointManager]::SecurityProtocol = ([Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12)
+                    $request = [Net.HttpWebRequest]::Create($Url)
+                    $request.Timeout = $Seconds * 1000
+                    $request.ReadWriteTimeout = $Seconds * 1000
+                    $request.UserAgent = 'DiagVice'
+                    $request.AddRange(0, 4095)
+                    $request.Proxy = [Net.WebRequest]::GetSystemWebProxy()
+                    $request.Proxy.Credentials = [Net.CredentialCache]::DefaultCredentials
+                    $response = $request.GetResponse()
+                    try {
+                        $stream = $response.GetResponseStream()
+                        $buffer = New-Object byte[] 4096
+                        $count = 0
+                        while ($count -lt 4096) {
+                            $read = $stream.Read($buffer, $count, 4096 - $count)
+                            if ($read -le 0) { break }
+                            $count += $read
+                        }
+                        $State['Raw'] = [Text.Encoding]::UTF8.GetString($buffer, 0, $count)
+                    }
+                    finally { $response.Close() }
+                }
+                catch { $State['Error'] = [string]$_.Exception.Message }
+                $State['Done'] = $true
+            })
+        [void]$ps.AddArgument($state).AddArgument($script:UpdateRawUrl).AddArgument($script:UpdateSeconds)
+        [void]$ps.BeginInvoke()
+        $state['Ps'] = $ps
+    }
+    catch {
+        $state['Status'] = 'Failed'
+        $state['Done'] = $true
+    }
+    return $state
+}
+
+# Prints the update line to the console once, as soon as it is known.
+function Write-DiagUpdateLine {
+    param([hashtable]$State, [string]$Current, [switch]$Wait)
+    if ($null -eq $State -or $State['Printed']) { return }
+    if ($Wait) { Wait-DiagUpdateState -State $State -Current $Current }
+    else { Update-DiagUpdateState -State $State -Current $Current }
+    if ($State['Status'] -eq 'Checking') { return }
+    $State['Printed'] = $true
+    Write-Host ('  {0}' -f (Get-DiagUpdateText -State $State))
+}
+
+# Window: shows the state in the title and at the top once it is known. Cheap; called by the timer and between the steps.
+function Update-DiagUpdateView {
+    param($Ui)
+    try {
+        if ($Ui.Form.IsDisposed -or $Ui.UpdateApplied -or $null -eq $Ui.Update) { return }
+        Update-DiagUpdateState -State $Ui.Update -Current $Ui.Version
+        $status = [string]$Ui.Update['Status']
+        if ($status -eq 'Checking') { return }
+        $Ui.UpdateApplied = $true
+        $Ui.Form.Text = '{0} {1} - {2} - {3} - {4}' -f $Ui.Title, $Ui.Version, (Get-DiagUpdateText -State $Ui.Update -NoLink), $Ui.Author, $Ui.Computer
+        $Ui.VersionLabel.Text = '{0} {1} - {2}' -f (Get-UiText 'Version'), $Ui.Version, (Get-DiagUpdateText -State $Ui.Update -NoLink)
+        if ($status -eq 'Newer') {
+            $Ui.VersionLabel.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $Ui.VersionLabel.ForeColor = $script:Palette['Accent']
+            $Ui.Tip.SetToolTip($Ui.VersionLabel, $script:UpdateLinkUrl)
+            $Ui.VersionLabel.Add_Click({ try { Start-Process -FilePath $script:UpdateLinkUrl } catch { } })
+        }
+        Add-DiagLog $Ui ((Get-UiText 'LogUpdate') -f (Get-DiagUpdateText -State $Ui.Update)) -NoDoEvents
+    }
+    catch { }
+}
+
 # In worker or job mode an unhandled error ends the run and is reported to the window.
 # Otherwise the error is written and the script carries on with the next statement.
 trap {
@@ -5580,7 +5774,7 @@ trap {
     }
 }
 
-$ScriptVersion = '1.7.3'
+$ScriptVersion = '1.8.0'
 $ScriptAuthor = 'Daniel L. Baldissera'
 $BrandTitle = 'DiagVice'
 
@@ -5592,6 +5786,17 @@ $script:SelfPath = $PSCommandPath
 if ($JobState) {
     Invoke-DiagJob -Job $JobState
     return
+}
+
+# Update check: starts in the background here and never delays the checks. The window passes its state to the worker.
+$updateState = $UpdateState
+if ($null -eq $updateState) {
+    $updateReason = 'Worker'
+    if (-not $WorkerState) {
+        $updateFacts = Get-DiagUpdateEnvironment
+        $updateReason = Get-DiagUpdateOffReason -Switch ([bool]$NoUpdateCheck) -IsSystem $updateFacts.IsSystem -IsWinPE $updateFacts.IsWinPE -UserName $updateFacts.UserName -OutputPath $OutputPath -PolicyValue $updateFacts.Policy
+    }
+    $updateState = New-DiagUpdateState -OffReason $updateReason
 }
 
 # The upload address and the share path are never stored in the script: parameter first, then a config file.
@@ -5792,12 +5997,16 @@ if (-not $Console -and -not $WorkerState -and [Environment]::UserInteractive) {
         $serial = ''
         try { $serial = (Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop).SerialNumber } catch { }
         $stepKeys = @($steps | ForEach-Object { 'Step' + $_.Key })
-        $ui = New-DiagWindow -Title $BrandTitle -Computer $env:COMPUTERNAME -Serial $serial -Version $ScriptVersion -Author $ScriptAuthor -StepKeys $stepKeys -Theme $Theme -Advanced ([bool]$Advanced)
+        $ui = New-DiagWindow -Title $BrandTitle -Computer $env:COMPUTERNAME -Serial $serial -Version $ScriptVersion -Author $ScriptAuthor -UpdateState $updateState -StepKeys $stepKeys -Theme $Theme -Advanced ([bool]$Advanced)
     }
     catch {
         Write-Warning "Could not open the window, continuing in the console: $($_.Exception.Message)"
         $ui = $null
     }
+}
+if (-not $ui -and -not $WorkerState) {
+    Write-Host ('{0} {1}' -f $BrandTitle, $ScriptVersion)
+    if ($updateState['Status'] -ne 'Checking') { Write-DiagUpdateLine -State $updateState -Current $ScriptVersion }
 }
 if ($ui -and $shareCheck) {
     if ($shareCheck.Ok) { $ui.SharePath = $shareCheck.Path }
@@ -5812,6 +6021,7 @@ if ($ui) {
     $workerStarted = $false
     if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
         $workerParameters = @{ OutputPath = $OutputPath; Days = $Days; MaxEventsPerLog = $MaxEventsPerLog; Language = $script:Lang; Console = $true }
+        $workerParameters['UpdateState'] = $updateState
         if ($SkipNetwork) { $workerParameters['SkipNetwork'] = $true }
         if ($TestAttestation) { $workerParameters['TestAttestation'] = $true }
         $ui.WorkerParameters = $workerParameters
@@ -5862,6 +6072,7 @@ if ($runInThread) {
             Add-Finding -Id 'Script.CheckFailed' -Severity Warning -Area 'Script' -Values @((Get-UiText ('Step' + $step.Key) 'en'), $_.Exception.Message)
         }
         if ($state -eq 'done') { $state = Get-StepState -From $before }
+        if (-not $ui -and -not $WorkerState) { Write-DiagUpdateLine -State $updateState -Current $ScriptVersion }
         if ($ui) {
             Set-DiagStep $ui $stepIndex $state ($script:Findings.Count - $before)
             if ($step.Key -eq 'Device') { Update-DiagDevice -Ui $ui -Device $device }
@@ -5895,6 +6106,10 @@ if ($runInThread) {
         Message   = $verdict.Message
         Steps     = @($verdict.Steps)
     }
+
+    Wait-DiagUpdateState -State $updateState -Current $ScriptVersion
+    $report['UpdateCheck'] = Get-DiagUpdateText -State $updateState
+    if (-not $ui -and -not $WorkerState) { Write-DiagUpdateLine -State $updateState -Current $ScriptVersion }
 
     # Console output
 
@@ -5950,7 +6165,7 @@ if ($runInThread) {
         $txtPath = Join-Path $OutputPath "$baseName.txt"
         $report | ConvertTo-Json -Depth 8 | Out-File -FilePath $jsonPath -Encoding utf8
 
-        $body = '<h1>DiagVice: {0}</h1><p>{1}<br>{2}</p>' -f [System.Net.WebUtility]::HtmlEncode($env:COMPUTERNAME), $report['Generated'], $report['Tool']
+        $body = '<h1>DiagVice: {0}</h1><p>{1}<br>{2}<br>{3}</p>' -f [System.Net.WebUtility]::HtmlEncode($env:COMPUTERNAME), $report['Generated'], $report['Tool'], [System.Net.WebUtility]::HtmlEncode($report['UpdateCheck'])
         $body += ConvertTo-HtmlSummary -Verdict $verdict -Progress $progress -Language $script:Lang
         foreach ($key in $titles.Keys) {
             if (-not $report.Contains($key)) { continue }

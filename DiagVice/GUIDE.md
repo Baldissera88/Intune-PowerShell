@@ -85,6 +85,10 @@ Every run writes three files to `C:\ProgramData\DiagVice`, named after the devic
 
 The log package is a `.zip` in the same folder. All of these contain user names, the tenant ID and device IDs. Only send them to your own organisation's support.
 
+## Updates
+
+The top of the window shows the version and whether a newer DiagVice is out. If it says that a newer version is out, click the text to open the page on GitHub, and get the new script from there. DiagVice does not update itself. "Could not check" is normal on a device without internet. On a device in setup (Autopilot, task sequence) the check is off, or run with `-NoUpdateCheck`.
+
 ## Good to know
 
 - Run it while the device still shows the problem. Do not reset the device first.

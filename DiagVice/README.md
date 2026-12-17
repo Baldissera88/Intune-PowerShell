@@ -38,6 +38,7 @@ Run elevated.
 | `-SkipNetwork` | Skip endpoint, TLS and time checks. |
 | `-TestAttestation` | Run the TPM attestation test when setup stopped at "Securing your hardware" (see "TPM attestation" below). Without it DiagVice only reads. |
 | `-OutputPath` | Folder for reports. Default `C:\ProgramData\DiagVice`. |
+| `-NoUpdateCheck` | Do not look for a newer DiagVice at start. See "Updates" below. |
 | `-PassThru` | Return the report object to the pipeline. |
 
 ## Window
@@ -88,6 +89,14 @@ The script refuses the address unless it is https, points at `*.blob.core.window
 Recommended SAS: a private container, permission **Create** only, HTTPS only, a short expiry, and issued from a stored access policy so it can be revoked. The log package contains user names, tenant and device IDs, so only upload to storage owned by the organisation the device belongs to.
 
 With `-Console -Collect`, the zip is uploaded automatically when a valid address is configured, and copied to the share when a valid share path is configured. There is no sign-in prompt in console mode; if the share refuses the account, a warning with the message is written.
+
+## Updates
+
+The window title, the top of the window, the first lines of the console and the reports show the version and the update state: `Up to date`, `DiagVice X.Y.Z is out: <link to the script on GitHub>`, `Could not check` or `Update check turned off`.
+
+At every start DiagVice reads the version line of `DiagVice.ps1` on GitHub (the first 4 KB, TLS 1.2, 3 second timeout) in the background, so an offline device is not slowed down. It only tells you that a newer script is out. It never downloads or replaces itself; download the new script yourself.
+
+The check is off with `-NoUpdateCheck`, when running as SYSTEM, in WinPE, in OOBE and the Enrollment Status Page (user `defaultuser0`), when the output folder is a network share, and when the policy value `DisableUpdateCheck` = 1 (DWORD) exists under `HKLM\SOFTWARE\Policies\Vice\DiagVice`.
 
 ## Language
 
